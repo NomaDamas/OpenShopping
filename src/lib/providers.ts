@@ -14,11 +14,15 @@ const valid = (s: Segment) => s && point(s) && unit(s.width) && unit(s.height) &
 /** The shopper's keys are missing or were refused (BYOK): an error the app turns into "connect your keys". */
 export const byokFailure = (code: string) => Object.assign(new Error(code), { code });
 const BYOK_CODE = /^byok_(required|invalid|quota)$/;
+/** The server is full right now (too many searches / questions at once, or this phone's queue): try again shortly — not a failure. */
+export const BUSY_CODES = /^(busy|experiment_busy|rate_limited|job_capacity|agent_unavailable)$/;
+export const busyError = () => Object.assign(new Error('busy'), { busy: true, code: 'busy' });
 async function failure(response: Response, label: string) {
   let reason = '', data: { error?: unknown; kind?: unknown; resetAt?: unknown } | null = null; try { data = await response.json(); reason = String(data?.error ?? '').slice(0, 180); } catch {}
   // the free trial (server/experiment.mjs): its limit, or "pass the browser check first" — never a failed search
   if (reason === 'experiment_limit') throw Object.assign(new Error(reason), { code: reason, kind: String(data?.kind || ''), resetAt: typeof data?.resetAt === 'string' ? data.resetAt : null });
   if (reason === 'experiment_verify') throw Object.assign(new Error(reason), { code: reason });
+  if ((response.status === 429 || response.status === 503) && (BUSY_CODES.test(reason) || !reason)) throw busyError();
   if (BYOK_CODE.test(reason)) throw byokFailure(reason);
   if (reason === 'invalid_byok') throw byokFailure('byok_invalid');   // the saved keys are malformed: fix them in My API keys
   return label + ' 실패 (' + response.status + ')' + (reason ? ': ' + reason : '');
@@ -73,19 +77,20 @@ export class HttpResearchProvider implements ResearchAgentProvider {
     try { sessionStorage.setItem('howmuch-job-' + jobId, String(Date.now())); } catch { /* storage may be unavailable */ }
     onPhase?.({ phase: 'researching' });
     const started = Date.now(), deadline = started + 300000;
-    let delay = 350, lastName = '', lastActivity = '', lastPrelim = 0, reusedSent = false;
+    let delay = 350, lastName = '', lastActivity = '', lastPrelim = 0, reusedSent = false, tagsSent = false;
     while (Date.now() < deadline) {
       await new Promise<void>((resolve, reject) => { const t = setTimeout(resolve, delay); signal?.addEventListener('abort', () => { clearTimeout(t); reject(new DOMException('aborted', 'AbortError')); }, { once: true }); });
       const r = await apiFetch(status, { signal });
       if (r.status === 404) throw new Error('가격 조사 작업을 찾을 수 없습니다.');
       if (!r.ok) { delay = Math.min(4000, delay * 1.5); continue; } // transient network loss while backgrounded: keep polling
-      const event = await r.json() as { status: string; error?: string; result?: unknown; candidate?: { name: string }; activity?: unknown[]; preliminary?: { price: number; count: number; currency?: string }; reused?: unknown };
+      const event = await r.json() as { status: string; error?: string; result?: unknown; candidate?: { name: string }; activity?: unknown[]; preliminary?: { price: number; count: number; currency?: string }; reused?: unknown; tags?: unknown };
       if (event.status === 'running' && event.reused && !reusedSent) { reusedSent = true; const prev = checkedEnvelope(event.reused); if (prev) onPhase?.({ phase: 'reused', result: prev }); }
       if (event.status === 'running' && event.preliminary && event.preliminary.price !== lastPrelim) { lastPrelim = event.preliminary.price; onPhase?.({ phase: 'preliminary', price: event.preliminary.price, count: event.preliminary.count, currency: event.preliminary.currency }); }
       if (event.status === 'running' && event.activity?.length) { const sig = JSON.stringify(event.activity); if (sig !== lastActivity) { lastActivity = sig; onPhase?.({ phase: 'progress', activity: event.activity }); } }
       if (event.status === 'running' && event.candidate && event.candidate.name !== lastName) { lastName = event.candidate.name; onPhase?.({ phase: 'researching', candidate: event.candidate }); }
+      if (event.status === 'running' && event.tags && !tagsSent && onPhase) { tagsSent = true; onPhase(event.tags as Parameters<typeof onPhase>[0]); }   // the shelf tags the engine read
       if (event.status === 'completed' && event.result) return event.result;
-      if (event.status === 'failed') throw BYOK_CODE.test(String(event.error)) ? byokFailure(String(event.error)) : new Error('가격 조사에 실패했습니다.');
+      if (event.status === 'failed') throw BYOK_CODE.test(String(event.error)) ? byokFailure(String(event.error)) : BUSY_CODES.test(String(event.error)) ? busyError() : new Error('가격 조사에 실패했습니다.');
       delay = Date.now() - started < 12000 ? 350 : Math.min(2500, delay + 250);   // most answers arrive in about five seconds: do not add a poll interval on top
     }
     throw new Error('가격 조사 시간이 초과됐습니다.');
@@ -182,7 +187,7 @@ export class HttpDecideProvider {
     const handleLine = (line: string) => {
       if (!line.trim()) return;
       const ev = JSON.parse(line) as { phase?: string; decision?: DecideResult; result?: DecideResult; error?: string };
-      if (ev.error) throw BYOK_CODE.test(ev.error) ? byokFailure(ev.error) : new Error(ev.error);
+      if (ev.error) throw BYOK_CODE.test(ev.error) ? byokFailure(ev.error) : BUSY_CODES.test(ev.error) ? busyError() : Object.assign(new Error(ev.error), { code: ev.error });
       if (ev.result) { finalResult = ev.result; return; }
       if (ev.phase) onPhase?.({ phase: ev.phase, decision: ev.decision });
     };

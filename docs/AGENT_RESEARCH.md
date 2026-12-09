@@ -71,3 +71,4 @@ The `websearch` tool calls a hosted backend `/search` with `objective` + `search
   2. *Page-verified priority*: offers opened via `open_page` are marked `pageVerified` and preferred over snippet-only offers when ≥ 2 corroborated offers are page-verified.
   3. *Accessory & delivered-price guard*: accessory/case/refill listings (when the target is not an accessory) and extreme low outliers (`< 35%` of median) are filtered; `shipping` is parsed so `finalizeMarket()` compares `price + shipping`.
 * **Resilience**: `runAgent` retries once on transient `TimeoutError` (capped 30 s) and instructs agents to pivot to another accessible store if a page is blocked or snippet-only.
+* See [PLAN_GLOBAL_THERMAL.md](PLAN_GLOBAL_THERMAL.md) for the full architecture decision record and mobile thermal optimizations.

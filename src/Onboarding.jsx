@@ -42,7 +42,7 @@ export function Onboarding({ mode }) {
   const lang = useLang(), cs = useCountry(), trialOn = useExperiment().status.on === true;   // the free trial: keys are optional
   const { account, providers, busy, error, resumeAbout } = useAccount();
   const ageFromLogin = Boolean(account?.age_from_provider && account?.age_band);
-  const pages = pagesFor(mode, ageFromLogin);
+  const pages = pagesFor(mode, ageFromLogin).filter(p => !(p === 'keys' && trialOn));   // the free beta runs on our keys: no keys page
   const keepPage = mode === 'first';
   const [index, setIndex] = useState(() => { const saved = keepPage ? Number(ss.get(PAGE_KEY)) : 0; if (resumeAbout && mode === 'first') return Math.max(0, pages.indexOf('login')); return Number.isInteger(saved) && saved > 0 && saved < pages.length ? saved : 0; });
   const page = pages[Math.min(index, pages.length - 1)], seen = useRef(new Set());

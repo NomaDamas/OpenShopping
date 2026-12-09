@@ -8,7 +8,7 @@ import { t, useLang, getLang } from './lib/i18n.js';
 import { amount, homeOf } from './lib/price-card.js';
 import { sellerOf, shopName } from './lib/shops.js';
 import { track, domainOf } from './lib/analytics.js';
-import { cart, cartView, togetherHint, needsRecheck, shopOf } from './lib/cart.js';
+import { cart, cartView, togetherHint, needsRecheck, shopOf, checkoutStartEvent, shopEvent } from './lib/cart.js';
 import { haptic } from './lib/haptic.js';
 import { Sheet } from './ui.jsx';
 
@@ -80,7 +80,7 @@ export function CartSheet({ close, recheck }) {
   async function checkout() {
     stopCheck();
     const me = run.current.n, ac = new AbortController(); run.current.ac = ac;
-    track('checkout_start', { shops: view.shops.length, lines: view.lines });
+    track('checkout_start', checkoutStartEvent(view));
     setOpened(new Set()); setChanges([]);
     const old = (cart.state().lines || []).filter(l => needsRecheck(l));
     if (!old.length) { setStage('shops'); return; }
@@ -95,11 +95,11 @@ export function CartSheet({ close, recheck }) {
     setStage(all.length ? 'review' : 'shops');
   }
   const openedShop = v => {
-    const shop = shopOf(v.seller);
-    if (!opened.has(shop)) track('checkout_shop_opened', { domain: domainOf(v.seller.url), lines: view.shops.find(g => g.shop === shop)?.lines.length || 1 });
+    const shop = shopOf(v.seller), g = view.shops.find(x => x.shop === shop && x.currency === v.currency);
+    if (!opened.has(shop)) track('checkout_shop_open', { ...(g ? shopEvent(g) : { shop, total: v.total, currency: v.currency, lines: 1 }), domain: domainOf(v.seller.url) });
     setOpened(prev => new Set(prev).add(shop));
   };
-  const bought = g => { cart.markBought(g.lines.map(v => v.line.id)); haptic('success'); track('feature_used', { feature: 'cart_bought', lines: g.lines.length }); };
+  const bought = g => { track('purchase_marked', { ...shopEvent(g), opened: opened.has(g.shop) }); cart.markBought(g.lines.map(v => v.line.id)); haptic('success'); track('feature_used', { feature: 'cart_bought', lines: g.lines.length }); };
   const checkoutView = stage === 'shops';
   return <Sheet label={t('cart.title')} onClose={close}>
     <div className="cart-head">

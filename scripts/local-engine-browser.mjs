@@ -16,7 +16,7 @@ const STUB = fileURLToPath(new URL('./fixtures/outside-stub.js', import.meta.url
 const KEY = 'sk-local-BROWSERSECRET0123456789', SERP = 'serpLOCAL0123456789abcdef0123456789abcd';
 let browser;
 
-async function open({ bridge = true, keys = true, query = '', staticSite = false } = {}) {
+async function open({ bridge = true, keys = true, query = '', staticSite = false, android = false } = {}) {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, deviceScaleFactor: 2, timezoneId: 'Asia/Seoul' });
   await ctx.addInitScript(() => {
     localStorage.setItem('howmuch-onboarded', '1'); localStorage.setItem('howmuch-lang', 'ko'); localStorage.setItem('howmuch-region', 'KR');
@@ -24,7 +24,15 @@ async function open({ bridge = true, keys = true, query = '', staticSite = false
     setInterval(() => { g.fillStyle = '#384858'; g.fillRect(0, 0, 480, 720); g.fillStyle = '#c9d4de'; g.fillRect(120, 250, 150, 150); }, 100);
     Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { value: async () => c.captureStream(10) });
   });
-  if (bridge) {
+  if (bridge && android) {
+    // The Android shell's bridges: HowMuchFetch.send(json) → __howmuchFetchReply(json), HowMuchKeys (the Keystore vault)
+    await ctx.addInitScript({ path: STUB });
+    await ctx.addInitScript(([k, s]) => {
+      window.__bridgeCalls = 0;
+      window.HowMuchFetch = { send: json => { const req = JSON.parse(json); window.__bridgeCalls++; void globalThis.__outsideStub(req).then(rep => window.__howmuchFetchReply(JSON.stringify({ id: req.id, ...rep }))); }, cancel: () => {} };
+      window.HowMuchKeys = { get: () => JSON.stringify({ provider: 'openai', apiKey: k, model: 'gpt-5.1', serpApiKey: s }), set: () => true, clear: () => {} };
+    }, [KEY, SERP]);
+  } else if (bridge) {
     await ctx.addInitScript({ path: STUB });
     await ctx.addInitScript(([keys, k, s]) => {
       const record = keys ? JSON.stringify({ provider: 'openai', apiKey: k, model: 'gpt-5.1', serpApiKey: s }) : '';
@@ -79,6 +87,25 @@ try {
     const seen = await f.page.evaluate(() => globalThis.__outsideSeen.map(s => ({ host: s.host, path: s.path, auth: s.hasAuth })));
     for (const h of ['serpapi.com', 'api.openai.com', 'www.11st.co.kr']) assert.ok(seen.some(s => s.host === h), 'went out through the bridge to ' + h);
     assert.ok(seen.filter(s => s.host !== 'api.openai.com').every(s => !s.auth), 'the model key goes to the model provider only');
+    assert.deepEqual(f.errors, []); await f.ctx.close();
+  }
+
+  // 1b. Shelf mode in the app (iPhone bridge, then Android's): every tag on the shelf read by the phone's engine (one plain answer,
+  //     no stream through the bridge), listed by unit price; nothing goes to a server
+  for (const android of [false, true]) {
+    const f = await open({ android });
+    await f.page.waitForTimeout(400);
+    await f.page.getByRole('button', { name: /스캔 모드: 타겟 모드/ }).click();
+    await f.page.locator('.shelf-row').nth(3).waitFor({ timeout: 30000 });
+    const names = await f.page.locator('.shelf-row .shelf-name strong').allInnerTexts();
+    assert.ok(names.some(n => /진라면/.test(n)) && names.length >= 4, 'the shelf rows show (' + (android ? 'Android' : 'iPhone') + '): ' + names.join(', '));
+    const prices = await f.page.locator('.shelf-row .shelf-price b').allInnerTexts();
+    assert.ok(prices.some(p => /3,980/.test(p)), 'with their tag prices: ' + prices.join(', '));
+    if (shots) await f.page.screenshot({ path: shots + `/local-engine-shelf-${android ? 'android' : 'ios'}.png` });
+    const shelfCalls = await f.page.evaluate(() => globalThis.__outsideSeen.filter(s => s.path === 'shelf'));
+    assert.ok(shelfCalls.length >= 1 && shelfCalls.every(c => !c.stream), 'the in-app engine asks for one plain answer (no stream through the bridge)');
+    assert.deepEqual(f.calls.engine.filter(p => p === '/api/observe'), [], 'no shelf read went to a server');
+    assert.ok(await f.page.evaluate(() => window.__bridgeCalls) > 0, 'through the ' + (android ? 'Android' : 'iPhone') + ' bridge');
     assert.deepEqual(f.errors, []); await f.ctx.close();
   }
 

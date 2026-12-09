@@ -551,27 +551,29 @@ Category: one key of: ${categories.prompt()}; "other" only if you cannot tell. I
 ${STORE_TYPE_HINT.replace('store_type: ', 'Store type: ')}.
 Output plain text only, no JSON, no markdown. First line: aisle|short aisle name|people yes or no|store type
 Then one line per product: name exactly as printed on the package (keep its own script and spelling: brand + product + variant)|brand|price charged (number only)|pack size / count incl. bundles like 2+1|unit price printed on the tag|promotion (1+1, % off…)|barcode|x,y,w,h (box of the product, 0..1, 2 decimals)|category|subcategory`;
-      const deadline = Number(env.SHELF_MS || (buffered ? 21000 : 19000));
-      let text = '', complete = false;   // the model finished (stream completed) — otherwise the last line may be cut off
+      const deadline = Number(env.SHELF_MS || (buffered ? 21000 : 19000)), t0 = Date.now();
+      let text = '', complete = false, firstTag = null, streamed = false;   // the model finished (stream completed) — otherwise the last line may be cut off
+      // shelf_* timing: the first finished product line with a price (streamed: as it arrives; one plain answer: with the answer)
+      const noteFirst = () => { if (firstTag == null && shelfLines(text, false).items.some(it => it.storePrice)) firstTag = Date.now() - t0; };
       try {
         const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), deadline);
         try {
           const r = await fetchImpl(base + '/responses', { method: 'POST', headers: { authorization: 'Bearer ' + key, 'content-type': 'application/json' }, signal: AbortSignal.any([...(signal ? [signal] : []), ctl.signal]),
             body: JSON.stringify({ model, ...(model.includes('terra') ? { reasoning: { effort: 'none' } } : {}), ...(buffered ? {} : { stream: true }), max_output_tokens: buffered ? 1600 : 2400, input: [{ role: 'user', content: [{ type: 'input_text', text: prompt }, { type: 'input_image', image_url: body.frameDataUrl, detail: 'high' }] }] }) });
           if (!r.ok) throw Error('shelf_' + r.status);
-          if (!String(r.headers?.get?.('content-type') || '').includes('event-stream') || !r.body?.getReader) { const data = await r.json(); text = textOf(data); complete = data?.status !== 'incomplete'; }
+          if (!String(r.headers?.get?.('content-type') || '').includes('event-stream') || !r.body?.getReader) { const data = await r.json(); text = textOf(data); complete = data?.status !== 'incomplete'; noteFirst(); }
           else {
-            const rd = r.body.getReader(), dec = new TextDecoder(); let buf = '';
+            const rd = r.body.getReader(), dec = new TextDecoder(); let buf = ''; streamed = true;
             for (;;) {
               const { done, value } = await rd.read(); if (done) break;
               buf += dec.decode(value, { stream: true }); let i;
-              while ((i = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (!line.startsWith('data:')) continue; try { const ev = JSON.parse(line.slice(5)); if (ev.type === 'response.output_text.delta') text += ev.delta || ''; else if (ev.type === 'response.completed') complete = true; } catch { /* keep-alive */ } }
+              while ((i = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (!line.startsWith('data:')) continue; try { const ev = JSON.parse(line.slice(5)); if (ev.type === 'response.output_text.delta') { text += ev.delta || ''; if (firstTag == null && (ev.delta || '').includes('\n')) noteFirst(); } else if (ev.type === 'response.completed') complete = true; } catch { /* keep-alive */ } }
             }
           }
         } finally { clearTimeout(timer); }
       } catch { /* deadline or error: keep the lines finished so far */ }
       const done = complete || /\n\s*$/.test(text);
-      const read = itemsOf(shelfLines(text, done));
+      const parsed = shelfLines(text, done), read = { ...itemsOf(parsed), timing: { first_tag_ms: firstTag ?? (parsed.items.some(it => it.storePrice) ? Date.now() - t0 : null), all_tags_ms: Date.now() - t0, streamed } };
       return core.sanitizeShelf ? core.sanitizeShelf(read, core.unitOptsFrom ? core.unitOptsFrom(body) : {}) : read;
     }
     const prompt = `Quietly log up to 6 clearly legible retail products in this store frame for background comparison memory. Reply in ${langOf(body.locale)}. Never invent unreadable prices or weights. Read prices from the shelf tags under the products when legible.

@@ -1,6 +1,6 @@
 # HowMuch — product direction (owner-approved, 2026-12-09)
 
-The reference every feature is checked against.
+The reference every feature is checked against. Earlier decisions: `PRODUCT_DECISIONS.md`.
 
 ## The problem
 

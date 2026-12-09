@@ -1,7 +1,5 @@
 # The engine and where it runs
 
-> The iPhone and Android app shells (`native/`) are not part of this public repository; the paths below refer to them.
-
 HowMuch has one engine (`engine/`), open source in this repository. It names the product (Google Lens through SerpApi, else
 two readings of the picture), searches prices (three quick searches with the AI provider's hosted `web_search`), checks the
 cheapest pages on the shops' own sites (the verify tier), finds more sellers, decides between products, and reads labels and
@@ -64,7 +62,10 @@ gateway) is unchanged in behaviour and calls it as before.
 
 ## In the app
 
-The iPhone and Android shells show the web app built into them (`npm run build:app` copies the build to
+The store builds (iOS Release, Android release) open the hosted beta, `https://how-much.jinminseong.com`, by default
+(`HowMuchHostedURL` / `BuildConfig.HOSTED_URL`; see [STORE_LISTING.md](STORE_LISTING.md)); there the shopper's model key on the
+phone still runs this engine through the bridge ("an app pointed at a server" below), and the server-address dialog's "앱 안에서
+실행" switches to the bundled copy. Dev builds leave the hosted URL empty, and the iPhone and Android shells show the web app built into them (`npm run build:app` copies the build to
 `native/ios/Shell/web/` and `native/android/app/src/main/assets/web/`; both are git-ignored):
 
 - iOS: `howmuch-app://localhost/` (`native/ios/Shell/NativeFetch.swift`, `BundledApp`: a `WKURLSchemeHandler` serving only that folder).

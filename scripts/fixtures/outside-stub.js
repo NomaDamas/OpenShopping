@@ -24,6 +24,8 @@
   // the three quick searches, by their focus (allowed domains): comparison sites, the big malls, the open web
   const FOCUS = { compare: ['https://search.shopping.naver.com/catalog/11'], malls: ['https://www.coupang.com/vp/products/2', 'https://www.11st.co.kr/products/3'], open: ['https://www.himart.co.kr/goods/5'] };
   const searchAnswer = (offers, sources) => ({ output: [{ type: 'web_search_call', action: { type: 'search', sources: sources.map(url => ({ url })) } }, { type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ offers }) }] }], usage: { input_tokens: 10, output_tokens: 5 } });
+  const SHELF = ['aisle|라면|no|mart', '오뚜기 진라면 매운맛 120g 5입|오뚜기|3980|120g 5입|100g당 663원|||0.05,0.3,0.2,0.3|food|라면', '농심 신라면 120g 5입|농심|4150|120g 5입||1+1||0.3,0.3,0.2,0.3|food|라면',
+    '삼양라면 120g 5입|삼양|3680|120g 5입||||0.55,0.3,0.2,0.3|food|라면', '팔도 비빔면 130g 5입|팔도|4480|130g 5입||||0.78,0.3,0.2,0.3|food|라면'].join('\n') + '\n';
   const seen = globalThis.__outsideSeen = [];
   globalThis.__outsideStub = async function (req) {
     const u = new URL(req.url), auth = req.headers?.authorization || '';
@@ -35,6 +37,9 @@
       if (u.pathname.endsWith('/models')) return json({ data: [{ id: 'gpt-5.1' }] });
       const b = JSON.parse(dec(req.body)), text = b.input?.[0]?.content?.[0]?.text || '';
       await new Promise(r => setTimeout(r, 60));
+      // shelf mode: one product per line (the in-app engine asks for a plain answer, no stream); the shelf tags around a + scan
+      if (!b.tools && /store shelf/.test(text)) { seen.push({ host: u.hostname, path: 'shelf', stream: b.stream === true, reasoning: 'reasoning' in b }); return json({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: SHELF }] }] }); }
+      if (!b.tools && /shelf price tag/.test(text)) return json({ output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ tags: [] }) }] }] });
       if (!b.tools) return json({ output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ kind: 'product', level: 'exact', brand: 'Apple', model: 'AirPods Pro 2', koreanName: NAME, type: '이어폰', confidence: .95, category: 'electronics' }) }] }] });
       const allowed = b.tools[0]?.filters?.allowed_domains, list = FOCUS[!allowed ? 'open' : allowed.includes('coupang.com') ? 'malls' : 'compare'];
       void text;

@@ -25,6 +25,7 @@ This document covers the decide engine built by `engine/agent/engine.mjs` via `c
 5. Streams final `{ result }` with `enriching: false`.
 
 ## Deployment
+- `deploy/gajet/run.sh` exposes `HOWMUCH_AGENT_ROUTES=research,decide` on local port `18791`.
 - The public gateway (`server/analyze.mjs`) derives `DECIDE_AGENT_ENDPOINT` automatically from `RESEARCH_AGENT_ENDPOINT` (`/agent/research` → `/agent/decide`).
 
 ## Units, currency and verdict ownership (2026-12-04)

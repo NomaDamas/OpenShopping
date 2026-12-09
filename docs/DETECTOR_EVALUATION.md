@@ -16,7 +16,7 @@ curl -fL "$base/mens-shirts/blue-&-black-check-shirt/1.webp" -o .howmuch/checks/
 .howmuch/sam/venv/bin/python scripts/benchmark-detector.py --repeats 2
 ```
 
-The installer pins OpenCV Zoo revision 48b10fa505aeb51fbd127fc60a5c660040e823b7 and verifies the 3,800,954-byte ONNX against its SHA-256, 4b82da9944b88577175ee23a459dce2e26e6e4be573def65b1055dc2d9720186. Only OpenCV and NumPy, already in the SAM environment, are needed. The script composes, but does not redistribute, catalog photos. Fixture SHA-256 values:
+The installer pins OpenCV Zoo revision 48b10fa505aeb51fbd127fc60a5c660040e823b7 and verifies the 3,800,954-byte ONNX against its SHA-256, 4b82da9944b88577175ee23a459dce2e26e6e4be573def65b1055dc2d9720186. Only OpenCV and NumPy, already in the SAM environment, are needed. See the [license inventory](COMMERCIAL_READINESS.md). The script composes, but does not redistribute, catalog photos. Fixture SHA-256 values:
 
 ```text
 efa134ef08447edd76e66f6b330a091dc0e1990fe5a03095cc83391f84b01ba2  apple.webp

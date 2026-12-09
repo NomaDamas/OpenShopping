@@ -7,6 +7,8 @@
 // The engine (engine/) does the same with the key the app forwards (`byok.serpApiKey` in the research body); when the cut-out is over
 // 500 KB the app also sends `lensDataUrl`, a JPEG copy small enough for the upload (shrinkForLens).
 
+import { lensCropPlan, LENS_STEPS, LENS_CROP, pickLensEncoding } from './price-tag.js';
+
 export const LENS_MAX_BYTES = 500 * 1024;
 export const LENS_UPLOAD = 'https://serpapi.com/image', LENS_SEARCH = 'https://serpapi.com/search.json';
 
@@ -74,4 +76,26 @@ export function shrinkForLens(dataUrl, { maxBytes = LENS_MAX_BYTES, doc = global
     img.onerror = () => done('');
     img.src = dataUrl;
   });
+}
+
+/** The picture Lens gets, cut from the captured frame (browser only: canvas): the product alone, or the product with its shelf tag
+ *  (`rect`, 0..1 of the frame). Small on purpose (src/lib/price-tag.js LENS_CROP): ~1024 px on the long side, JPEG ~0.72,
+ *  ≤ 160 KB if it can, never over 500 KB. -> { dataUrl, bytes, width, height } or null. */
+export function encodeLensCrop(source, rect, { doc = globalThis.document } = {}) {
+  try {
+    if (!source?.width || !source?.height || !doc?.createElement) return null;
+    const sx = Math.max(0, Math.floor(rect.x * source.width)), sy = Math.max(0, Math.floor(rect.y * source.height));
+    const sw = Math.max(8, Math.min(source.width - sx, Math.ceil(rect.width * source.width))), sh = Math.max(8, Math.min(source.height - sy, Math.ceil(rect.height * source.height)));
+    const plan = lensCropPlan(sw, sh), c = doc.createElement('canvas'), tries = [];
+    for (const [k, q] of LENS_STEPS) {
+      c.width = Math.max(1, Math.round(plan.width * k)); c.height = Math.max(1, Math.round(plan.height * k));
+      const g = c.getContext('2d'); if (!g) break;
+      g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(source, sx, sy, sw, sh, 0, 0, c.width, c.height);
+      const dataUrl = c.toDataURL('image/jpeg', q), bytes = dataUrlBytes(dataUrl);
+      tries.push({ dataUrl, bytes, width: c.width, height: c.height });
+      if (bytes > 0 && bytes <= LENS_CROP.targetBytes) break;
+    }
+    c.width = 0; c.height = 0;
+    return pickLensEncoding(tries);
+  } catch { return null; }
 }

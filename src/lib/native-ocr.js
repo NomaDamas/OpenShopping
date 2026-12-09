@@ -10,3 +10,8 @@ export async function readableChars(frame) {
 export async function readLines(frame) {
   try { const r = await handler().postMessage({ mode: 'lines', image: frame.toDataURL('image/jpeg', .85).split(',')[1] }); return r?.ok ? { lines: r.lines || [], barcodes: r.barcodes || [], ms: r.ms } : null; } catch { return null; }
 }
+/** Every text line of the WHOLE captured frame (iPhone app, the shell's `frame` mode: its own queue, so it runs next to a label
+ *  read instead of answering "busy"), for the shelf price tags around the product (src/lib/price-tag.js). null when unavailable. */
+export async function readFrame(frame) {
+  try { const r = await handler().postMessage({ mode: 'frame', image: frame.toDataURL('image/jpeg', .85).split(',')[1] }); return r?.ok ? { lines: Array.isArray(r.lines) ? r.lines : [], ms: Number(r.ms) || 0 } : null; } catch { return null; }
+}

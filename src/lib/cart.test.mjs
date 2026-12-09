@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { sellerFor, sellersFor, buildLine, lineView, cartView, togetherHint, addLine, setQty, switchSeller, switchAllTo, markBought, clearBought, removeLine, needsRecheck, recheck, parseCartCommand, createCart, readCart, CART_KEY, FRESH_MS } from './cart.js';
+import { sellerFor, sellersFor, buildLine, lineView, cartView, togetherHint, addLine, setQty, switchSeller, switchAllTo, markBought, clearBought, removeLine, needsRecheck, recheck, parseCartCommand, createCart, readCart, CART_KEY, FRESH_MS, cartAddEvent, checkoutStartEvent, shopEvent } from './cart.js';
 import { parseCartCommand as fromVoice } from './voice-commands.js';
 
 const offer = (shop, price, extra = {}) => ({ url: `https://${shop}.example.com/p/1`, merchant: `${shop}.example.com`, title: 'Gum ' + shop, price, currency: 'KRW', availability: 'in_stock', condition: 'new', ...extra });
@@ -156,4 +156,16 @@ test('cart commands: add this / both / all, show; questions about the cart are n
     ['장바구니에 이거 담아줘', add('this')], ['장바구니에 둘 다 담아줘', add('both')], ['장바구니에 다 담아줘', add('all')], ['장바구니에다 담아줘', add('this')], ['장바구니 보여줘', show], ['장바구니', show], ['장바구니 열어줘', show], ['카트 보여 줘', show], ['show my cart', show], ['open cart', show], ['cart', show], ['购物车', show], ['查看购物车', show],
   ]) { assert.deepEqual(parseCartCommand(q), want, q); assert.deepEqual(fromVoice(q), want, q); }
   for (const q of ['장바구니에 담으면 얼마야?', '장바구니 얼마야', '이거 담아야 돼?', 'how much is my cart', 'should I add this to cart', '이거 얼마야', '쿠팡 장바구니 가격이랑 비교해줘', '담배', "don't add this to cart", '이거 장바구니에 담지 마', '장바구니에서 빼줘', '不要加入购物车', '']) assert.equal(parseCartCommand(q), null, q);
+});
+test('funnel event properties: shop and money only (no product page, no name)', () => {
+  const a = buildLine({ key: 'k1', name: 'Gum', offers: [offer('a', 1000, { shipping: 2500 }), offer('b', 1500, { shipping: 0 })], currency: 'KRW', now: T0 });
+  const b = buildLine({ key: 'k2', name: 'Mint', option: '', offers: [offer('a', 2000, { shipping: 3000 })], currency: 'KRW', now: T0 });
+  assert.deepEqual(cartAddEvent(a, 'card'), { source: 'card', shop: 'b.example.com', price: 1500, currency: 'KRW', has_option: false });
+  let s = addLine(addLine({ lines: [] }, a), b); s = setQty(s, s.lines[1].id, 2);
+  const view = cartView(s), start = checkoutStartEvent(view);
+  assert.deepEqual(start, { items: 3, lines: 2, shops: 2, shop_list: ['b.example.com', 'a.example.com'], total: 1500 + 4000 + 3000, currency: 'KRW', shipping_unknown: false });
+  assert.deepEqual(shopEvent(view.shops[1]), { shop: 'a.example.com', total: 7000, currency: 'KRW', lines: 1, items: 2, shipping_known: true });
+  const usd = buildLine({ key: 'k3', name: 'X', offers: [{ ...offer('c', 5), currency: 'USD' }], currency: 'USD', now: T0 });
+  assert.deepEqual(checkoutStartEvent(cartView(addLine(s, usd))).totals, { KRW: 8500, USD: 5 }, 'two currencies: totals per currency');
+  for (const v of [cartAddEvent(a, 'card'), start, shopEvent(view.shops[0])]) assert.ok(!/Gum|Mint|\/p\/1/.test(JSON.stringify(v)), 'no product name or page');
 });

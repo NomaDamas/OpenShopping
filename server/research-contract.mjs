@@ -6,6 +6,7 @@ import { identityProof, modelMatches, needsModel } from './identity-market.mjs';
 import { cleanCategory, cleanSubcategory } from './categories.mjs';
 import { SUPPORTED_CURRENCIES } from './markets.mjs';
 import { cleanCriteria, CRITERIA_KEYS } from '../src/lib/criteria.js';
+import { cleanTags } from '../src/lib/price-tag.js';
 
 const CURRENCIES = SUPPORTED_CURRENCIES;
 const CONDITIONS = new Set(['new', 'used', 'unknown']);
@@ -30,6 +31,11 @@ export function isValidResearchInput(body) {
   if(body.region!==undefined && (typeof body.region!=='string'||!body.region.trim()||body.region.length>30))return false;
   if(body.printedLines!==undefined && (!Array.isArray(body.printedLines)||body.printedLines.length>16||body.printedLines.some(t=>typeof t!=='string'||t.length>80)))return false;   // the lines the phone read on the object (first search)
   if(body.printedName!==undefined && (typeof body.printedName!=='string'||body.printedName.length>80))return false;   // of those lines, the largest print: the product's name as the phone reads it
+  // Shelf price tags (src/lib/price-tag.js): what the phone read (≤ 12), or the downscaled frame for the engine's tag reader; Lens's text query.
+  if(body.tags!==undefined && (!Array.isArray(body.tags)||body.tags.length>12||body.tags.some(t=>!t||typeof t!=='object'||typeof t.text!=='string'||t.text.length>200)))return false;
+  if(body.tagMs!==undefined && (typeof body.tagMs!=='number'||!Number.isFinite(body.tagMs)||body.tagMs<0))return false;
+  if(body.tagFrameDataUrl!==undefined && (typeof body.tagFrameDataUrl!=='string'||body.tagFrameDataUrl.length>700000||!/^data:image\/(jpeg|png|webp);base64,/i.test(body.tagFrameDataUrl)))return false;
+  if(body.lensQ!==undefined && (typeof body.lensQ!=='string'||body.lensQ.length>80))return false;
   if(body.extraRegions!==undefined && (!Array.isArray(body.extraRegions)||body.extraRegions.length>6||body.extraRegions.some(r=>typeof r!=='string'||!/^[A-Za-z]{2}$/.test(r.trim()))))return false;
   if(body.overseas!==undefined && typeof body.overseas!=='boolean')return false;
   // The shopper's two countries travel with every request (src/lib/country.js): where they live and whether prices are converted.
@@ -155,6 +161,11 @@ export function cleanReuse(v) {
   const at = typeof v?.checkedAt === 'string' ? Date.parse(v.checkedAt) : NaN, age = typeof v?.ageSec === 'number' ? v.ageSec : NaN;
   return Number.isFinite(at) && Number.isInteger(age) && age >= 0 && age <= 7 * 86400 ? { checkedAt: new Date(at).toISOString(), ageSec: age } : undefined;
 }
+function cleanTagSummary(t) {
+  if (!t || typeof t !== 'object' || !['device', 'server'].includes(t.source)) return null;
+  const list = cleanTags(t.list), n = k => Number.isFinite(t[k]) && t[k] >= 0 ? Math.round(Math.min(t[k], 120000)) : 0;
+  return { source: t.source, count: Math.min(n('count'), 40), ms: n('ms'), list, matched: Number.isInteger(t.matched) && t.matched >= 0 && t.matched < list.length ? t.matched : -1, by: ['text', 'position'].includes(t.by) ? t.by : '', pending: t.pending === true, nameCorrected: t.nameCorrected === true };
+}
 export function assertResearchEnvelope(body) {
   if (!body || !['completed', 'complete', 'partial', 'no_result', 'followup_required', 'research_unavailable', 'error'].includes(body.status)) throw new Error('research_agent_invalid_contract');
   const result = { ...(body.result || body), status: body.status };
@@ -166,5 +177,7 @@ export function assertResearchEnvelope(body) {
   if (result.alternatives !== undefined) { const alts = cleanAlternatives(result.alternatives); if (alts.length) result.alternatives = alts; else delete result.alternatives; }
   if (result.criteria !== undefined) { const c = cleanCriteria(result.criteria); if (c.length) result.criteria = c; else delete result.criteria; }
   if (result.usedNotFound !== undefined && result.usedNotFound !== true) delete result.usedNotFound;
+  // The shelf tags of this scan (engine/fast/tags.mjs): clean copies only, never trusted as given.
+  if (result.tags !== undefined) { const t = cleanTagSummary(result.tags); if (t) result.tags = t; else delete result.tags; }
   return { ...result, status: body.status, ...(Array.isArray(body.queries) ? { queries: body.queries } : {}) };
 }
