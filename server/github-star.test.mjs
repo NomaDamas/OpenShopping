@@ -30,7 +30,7 @@ test('polling stays pending until approved, then stars with the token and return
   const done = await s.poll(pollId);
   assert.deepEqual(done.body, { starred: true });
   assert.ok(!JSON.stringify(done).includes('SECRET_TOKEN'));
-  const star = calls.find(c => c.url.includes('/user/starred/NomaDamas/HowMuch'));
+  const star = calls.find(c => c.url.includes('/user/starred/NomaDamas/OpenShopping'));
   assert.equal(star.method, 'PUT'); assert.equal(star.auth, 'Bearer SECRET_TOKEN');
   assert.equal((await s.poll(pollId)).status, 410, 'poll id is single use');
 });

@@ -4,7 +4,7 @@
 // address) and HOWMUCH_LOCAL_GH is not "0". For a shared deployment use the OAuth device flow (github-star.mjs) instead.
 import { spawn, spawnSync } from 'node:child_process';
 
-export const REPO = 'NomaDamas/HowMuch';
+export const REPO = 'NomaDamas/OpenShopping';
 const CODE = /\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/;
 
 export const localHost = host => /^(localhost|127\.0\.0\.1|\[::1\]|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$/i.test(String(host || ''));

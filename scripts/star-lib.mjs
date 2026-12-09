@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline/promises';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 
-export const REPO = 'NomaDamas/HowMuch';
+export const REPO = 'NomaDamas/OpenShopping';
 const STATE = new URL('../.howmuch-star', import.meta.url);
 export const readState = () => { try { return existsSync(STATE) ? readFileSync(STATE, 'utf8').trim() : null; } catch { return null; } };
 export const writeState = v => { try { writeFileSync(STATE, v); } catch { /* read-only checkout: ask again next time */ } };
