@@ -1,10 +1,12 @@
-# 💸 HowMuch
+# 🛒 OpenShopping
 
 **Point your phone at a product in a store and know: what it is, what it costs online, and whether to buy it here.**
 
-HowMuch is an open-source, camera-first shopping agent. There's no shutter button and nothing to type. It reads the product and
+OpenShopping is an open-source, camera-first shopping agent. There's no shutter button and nothing to type. It reads the product and
 its shelf tag, names the product with Google Lens, checks real prices on the shops' own pages, and helps you decide. It runs on
 **your own API keys**.
+
+> Formerly **HowMuch**. The app and parts of the code still use that name (the app's title, `HOWMUCH_*` settings, the `HowMuchClient` SDK).
 
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 ![Node 22+](https://img.shields.io/badge/node-22%2B-brightgreen)
@@ -36,8 +38,8 @@ its shelf tag, names the product with Google Lens, checks real prices on the sho
 Requirements: **Node 22+** and npm.
 
 ```sh
-git clone https://github.com/NomaDamas/HowMuch.git
-cd HowMuch
+git clone https://github.com/NomaDamas/OpenShopping.git
+cd OpenShopping
 npm ci
 npm run demo
 ```
@@ -51,7 +53,7 @@ npm run demo
 > keys. Never prefix secrets with `VITE_`.
 
 > 🤖 **Installing with an AI agent?** Paste this into Claude Code, Codex or another coding agent: *"Clone
-> https://github.com/NomaDamas/HowMuch.git, follow AGENTS.md, and run the demo."*
+> https://github.com/NomaDamas/OpenShopping.git, follow AGENTS.md, and run the demo."*
 
 <details>
 <summary>⚙️ Optional extras</summary>
@@ -75,7 +77,7 @@ npm run demo
 | 🤖 **AI model**: OpenAI **or** xAI | Price search (hosted web search) and reading labels | [OpenAI](https://platform.openai.com/api-keys) · [xAI](https://console.x.ai) | Pay per use ([cost per scan](#-cost-per-scan)) |
 | 🔎 **SerpApi** (Google Lens, required) | Naming the product from the photo | [serpapi.com](https://serpapi.com/manage-api-key) | 250 free searches a month; then from $25 for 1,000 |
 
-Which AI providers can search prices? HowMuch uses the **Responses API** (`/responses`) with images and the provider's hosted
+Which AI providers can search prices? OpenShopping uses the **Responses API** (`/responses`) with images and the provider's hosted
 **`web_search`** tool:
 
 | Provider | Price search | Notes |
@@ -102,7 +104,7 @@ cannot search prices.
   - **Your criteria** ("가성비", "reviews", "sugar-free", a budget).
   - **Your rules** (allergies, vegan, skin type), which give a pass / caution / overpriced verdict.
 - 🛒 **Buy:** a cart with the exact option, the real total (shipping included) and a price re-check before checkout. Checkout
-  happens on the shop's own page. HowMuch never touches card data.
+  happens on the shop's own page. OpenShopping never touches card data.
 - 🌍 **Anywhere:** the shops and currency of the country you are in. On request, it compares with the country you live in.
 - 🗣️ **Ask:** voice or text ("which of these two is cheaper?") in English · 한국어 · 中文.
 
@@ -167,7 +169,7 @@ To check pairing without a phone, run `npm run build && npm run smoke:pairing`.
 Browsers block direct calls to SerpApi and to shop pages (no CORS), so in a browser the agent part runs outside it: on your PC
 or your server. The phone app has no such limit, so it runs the same engine (`engine/`) inside the app. For testing, force a
 path with `?engine=local|server|auto`. Details: [docs/LOCAL_ENGINE.md](docs/LOCAL_ENGINE.md). The AI providers (OpenAI, xAI, OpenRouter) are called with your keys and run the web searches on their side.
-HowMuch has **no central server**.
+OpenShopping has **no central server**.
 
 ---
 
@@ -185,7 +187,7 @@ HowMuch has **no central server**.
 - 🖼️ **Photos:**
   - The product photo (the area around the + or a label close-up) goes to SerpApi → Google Lens with **your** key.
   - Questions and images go to the AI provider **you** chose.
-  - HowMuch keeps no copy.
+  - OpenShopping keeps no copy.
 - 🚫 **Missing keys:** a scan shows "Connect your keys to find prices" and the API answers `401 {"error":"byok_required"}`
   (`byok_invalid` / `byok_quota` if the provider refused the key or has no credit).
 - 📊 **Analytics and login are optional and off by default.** Nothing is sent unless you configure them.
@@ -227,17 +229,17 @@ scans of the same product reuse results for 6 hours.
 
 SerpApi has no pay-as-you-go option: past the free 250 searches a month, Lens needs a monthly plan.
 
-### Why HowMuch runs on your own keys
+### Why OpenShopping runs on your own keys
 
 Every scan is a real AI research run, so the cost grows with each scan. Our tests suggest a regular shopper costs about
 ₩15–55k a month, so a free app (price-comparison apps usually are) or a cheap subscription cannot cover it. That is why
-HowMuch is open source and runs on **your own keys**: you pay the providers directly, at cost, with nobody in between.
+OpenShopping is open source and runs on **your own keys**: you pay the providers directly, at cost, with nobody in between.
 
 ## 🧩 Integrate
 
 - **REST:** `POST /api/research` returns the final result. `POST /api/jobs` returns a job ID with SSE and polling URLs.
   `GET /api/jobs/{id}/events` replays the job's status; `Last-Event-ID` resumes. See [OpenAPI](contracts/openapi.yaml).
-- **MCP:** a **stdio** server, `command: "node"`, `args: ["/absolute/path/to/HowMuch/server/mcp.mjs"]`. Run the API first.
+- **MCP:** a **stdio** server, `command: "node"`, `args: ["/absolute/path/to/OpenShopping/server/mcp.mjs"]`. Run the API first.
   `tools/list` exposes `research_object`. For the CLI, use `npm run --silent mcp`.
 - **TypeScript:**
   ```js
@@ -288,7 +290,7 @@ Passing fixture tests do not prove that live prices or a physical device work.
 - 🤝 [CONTRIBUTING.md](CONTRIBUTING.md): open an issue first, keep pull requests small, and make sure `npm test` passes.
 - 🛡️ [SECURITY.md](SECURITY.md): report vulnerabilities privately to developerminsing@gmail.com.
 - 📝 [CHANGELOG.md](CHANGELOG.md)
-- 📄 **AGPL-3.0.** If you run a modified HowMuch as a service, share your changes under the same license.
-- ⭐ If HowMuch helps you, a star on GitHub supports the developer.
+- 📄 **AGPL-3.0.** If you run a modified OpenShopping as a service, share your changes under the same license.
+- ⭐ If OpenShopping helps you, a star on GitHub supports the developer.
 
 Made by **NomaDamas · MinXing**.

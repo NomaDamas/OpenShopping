@@ -1,7 +1,7 @@
 // /privacy and /terms (docs/SEGMENTS-LOGIN.md §6): plain pages in Korean (default) and English (?lang=en), served by the core
 // server to anyone (also to browsers on the app-only public host). Contact: HOWMUCH_CONTACT_EMAIL, else the project's issue page.
 const UPDATED = '2026-12-09';
-const ISSUES = 'https://github.com/NomaDamas/HowMuch/issues';
+const ISSUES = 'https://github.com/NomaDamas/OpenShopping/issues';
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const contactOf = env => /^[^\s@<>"]+@[^\s@<>"]+\.[a-z]{2,}$/i.test(env.HOWMUCH_CONTACT_EMAIL || '') ? env.HOWMUCH_CONTACT_EMAIL : '';
 

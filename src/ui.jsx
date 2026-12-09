@@ -21,7 +21,7 @@ import { useRules, getRules } from './lib/rules-store.js';
 import { googleKeyOf, setGoogleKey, openKeys, useKeys } from './lib/byok.js';
 import { NeedKeys } from './Keys.jsx';
 
-export const REPO_URL = 'https://github.com/NomaDamas/HowMuch';
+export const REPO_URL = 'https://github.com/NomaDamas/OpenShopping';
 
 /** What to call an object: "Brand Model", else the confirmed candidate / identified name / search query subject, else a neutral word. */
 export function nameOf(o) {

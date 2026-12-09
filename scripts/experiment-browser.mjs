@@ -170,7 +170,7 @@ try {
     assert.equal(f.calls.research.length, 0, 'no request once it has ended');
     const text = (await sheet.innerText()).replace(/\s+/g, ' ');
     for (const s of ['체험이 끝났어요', '출시 알림 받기', 'GitHub에서 보기', '내 키로 계속 쓰기']) assert.ok(text.includes(s), 'ended says: ' + s);
-    assert.equal(await sheet.locator('a[href="https://github.com/NomaDamas/HowMuch"]').count(), 1);
+    assert.equal(await sheet.locator('a[href="https://github.com/NomaDamas/OpenShopping"]').count(), 1);
     if (shots) await f.page.screenshot({ path: shots + '/experiment-ended.png' });
     await sheet.getByRole('button', { name: '내 키로 계속 쓰기' }).click();
     await f.page.getByRole('dialog', { name: '내 API 키' }).waitFor();

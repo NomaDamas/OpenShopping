@@ -3,7 +3,7 @@
 // Needs GITHUB_CLIENT_ID (a GitHub OAuth App with device flow enabled, scope public_repo). Without it the endpoints answer 501.
 import { randomUUID } from 'node:crypto';
 
-const REPO = 'NomaDamas/HowMuch';
+const REPO = 'NomaDamas/OpenShopping';
 const form = o => new URLSearchParams(o).toString();
 
 export function githubStar({ clientId = process.env.GITHUB_CLIENT_ID, fetchImpl = fetch, now = Date.now } = {}) {

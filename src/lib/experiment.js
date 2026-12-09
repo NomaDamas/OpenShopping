@@ -9,7 +9,7 @@ import { track } from './analytics.js';
 import { getLang } from './i18n.js';
 
 export const PRICE_SEEN = 4900;
-export const GITHUB_URL = 'https://github.com/NomaDamas/HowMuch';
+export const GITHUB_URL = 'https://github.com/NomaDamas/OpenShopping';
 const A2HS_KEY = 'howmuch-a2hs-seen';
 const kstDay = t => new Date(t + 9 * 3600e3).toISOString().slice(0, 10);
 let fetchedAt = 0, status = { on: false }, loaded = false, limit = null, waitlist = null, a2hs = null, installPrompt = null, snapshot = null;
