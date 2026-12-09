@@ -88,12 +88,16 @@ export function KeysSheet({ close }) {
 }
 export default function KeysHost() { const ks = useKeys(); return ks.sheet ? <KeysSheet close={() => openKeys(false)} /> : null; }
 
+/** A card stopped by the free trial: why, in the limit's own words ("opens soon" before the start, never "used up"). */
+export const limitCardText = kind => t(kind === 'soon' ? 'exp.soon.title' : kind === 'daily' ? 'exp.daily.title' : ['ended', 'total'].includes(kind) ? 'exp.ended.title' : 'exp.card');
+
 /** The scan's "connect your keys" state (a card / the detail): the reason and one button to Settings → My API keys. */
-export function NeedKeys({ code = 'byok_required', className = '' }) {
+export function NeedKeys({ code = 'byok_required', kind = '', className = '' }) {
   useLang();
-  if (code === 'experiment_limit') return <div className={'need-keys ' + className} role="group" aria-label={t('exp.card')}><span>{t('exp.card')}</span>   {/* the free trial's limit (src/Experiment.jsx) */}
-    <button type="button" className="act-chip" onClick={e => { e.stopPropagation(); reopenLimit(); }}>{t('exp.more')}</button>
-    <button type="button" className="act-chip primary" onClick={e => { e.stopPropagation(); openKeys(true); }}><KeyRound size={14} />{t('exp.byok')}</button></div>;
+  if (code === 'experiment_limit') { const line = limitCardText(kind), over = ['ended', 'total'].includes(kind);   // the free trial's limit (src/Experiment.jsx)
+    return <div className={'need-keys ' + className} role="group" aria-label={line}><span>{line}</span>
+      <button type="button" className={'act-chip' + (over ? '' : ' primary')} onClick={e => { e.stopPropagation(); reopenLimit(); }}>{t('exp.more')}</button>
+      {over && <button type="button" className="act-chip primary" onClick={e => { e.stopPropagation(); openKeys(true); }}><KeyRound size={14} />{t('exp.byok')}</button>}</div>; }
   const line = code === 'byok_invalid' ? t('keys.need.invalid') : code === 'byok_quota' ? t('keys.need.quota') : t('keys.need');
   return <div className={'need-keys ' + className} role="group" aria-label={line}><span>{line}</span>
     <button type="button" className="act-chip primary" onClick={e => { e.stopPropagation(); openKeys(true); }}><KeyRound size={14} />{t('keys.connect')}</button></div>;

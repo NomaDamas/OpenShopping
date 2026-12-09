@@ -8,9 +8,13 @@
 //     a changed price is shown before continuing.
 //  4. checkout opens each shop's own product page (a new window, as the iPhone shell opens outside the web view) and
 //     "Bought" marks the shop's lines bought.
+//  5. the money funnel reaches PostHog (a stubbed capture host): cart_add {shop, price}, checkout_start {items, shops, total},
+//     checkout_shop_open {shop, total} once per shop, purchase_marked {shop, total} — never a product name or page.
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
-import { createServer } from 'vite';
+process.env.VITE_POSTHOG_KEY = 'phc_cart_test'; process.env.VITE_POSTHOG_HOST = 'https://ph.test';
+const { createServer } = await import('vite');
+const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'POST, OPTIONS' };
 const shots = process.env.HOWMUCH_SHOTS;
 const server = await createServer({ cacheDir: 'node_modules/.vite-howmuch-cart', server: { host: '127.0.0.1', port: 0, hmr: false, watch: null }, logLevel: 'error' });
 let browser;
@@ -35,6 +39,11 @@ try {
     window.SpeechRecognition = class { start() { window.__rec = this; } stop() { this.onend?.(); } abort() {} };
     window.__say = text => window.__rec?.onresult?.({ results: [Object.assign([{ transcript: text }], { isFinal: true })] });
   });
+  const events = [];
+  await ctx.route('https://ph.test/**', r => { if (r.request().method() === 'OPTIONS') return r.fulfill({ status: 204, headers: CORS });
+    try { events.push(...JSON.parse(r.request().postData() || '{}').batch); } catch { /* not a batch */ } return r.fulfill({ status: 200, headers: CORS, json: { status: 1 } }); });
+  const sent = name => events.filter(e => e.event === name).map(e => e.properties);
+  const waitSent = async (name, n = 1) => { for (let i = 0; i < 80 && sent(name).length < n; i++) await page.waitForTimeout(250); return sent(name); };
   await ctx.route('**/agent/track', r => r.fulfill({ json: { track: { ok: false } } }));
   await ctx.route('**/api/observe', r => r.fulfill({ json: { aisle: '', items: [] } }));
   await ctx.route('**/api/github/**', r => r.fulfill({ status: r.request().method() === 'GET' ? 200 : 501, json: { enabled: false } }));   // never a real star
@@ -107,6 +116,10 @@ try {
   await page.waitForFunction(() => document.querySelector('.cart-grand-total')?.textContent === '₩19,000' && document.querySelectorAll('.cart-shop').length === 2);
   await page.keyboard.press('Escape'); await page.locator('.cart-shop').first().waitFor({ state: 'detached' });
 
+  // (5, first part) cart_add reached PostHog before the reload drops the page's queue
+  const adds = await waitSent('cart_add', 2);
+  assert.deepEqual(adds.map(p => [p.source, p.shop, p.price, p.currency]), [['card', 'alphamart.co.kr', 5000, 'KRW'], ['detail', 'betashop.co.kr', 8000, 'KRW']], 'cart_add: the picked shop (the cheapest delivered) and price');
+
   // 3. Reload: the cart is still there. Lines older than 30 minutes are checked again at checkout; a new price is shown.
   const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('howmuch-cart')));
   assert.equal(saved.lines.length, 2);
@@ -149,6 +162,17 @@ try {
   await page.getByRole('button', { name: 'Back to cart' }).click();
   await page.locator('.cart-done-row').first().waitFor();
   assert.equal(await page.locator('.cart-done-row').count(), 2);
+
+  // 5. The money funnel in PostHog: shops and money only
+  const [start] = await waitSent('checkout_start');
+  assert.deepEqual([start.items, start.lines, start.shops, start.shop_list, start.total, start.currency], [2, 2, 2, ['alphamart.co.kr', 'betashop.co.kr'], 19000, 'KRW'], 'checkout_start: pieces, shops, total (before the re-check)');
+  const opens = await waitSent('checkout_shop_open', 2);
+  assert.deepEqual(opens.map(p => [p.shop, p.total, p.currency, p.lines]), [['alphamart.co.kr', 8400, 'KRW', 1], ['betashop.co.kr', 11000, 'KRW', 1]], 'checkout_shop_open: once per shop with its total');
+  const marks = await waitSent('purchase_marked', 2);
+  assert.deepEqual(marks.map(p => [p.shop, p.total, p.currency, p.opened]), [['alphamart.co.kr', 8400, 'KRW', true], ['betashop.co.kr', 11000, 'KRW', true]], 'purchase_marked: the shop and its total');
+  assert.equal(sent('checkout_shop_opened').length, 0, 'the old event name is gone');
+  const funnelJson = JSON.stringify(events.filter(e => ['cart_add', 'checkout_start', 'checkout_shop_open', 'purchase_marked'].includes(e.event)));
+  assert.ok(!/Cart Gum|Cart Tea|\/p\/(gum|tea)/.test(funnelJson), 'no product name or product page in the funnel events');
   assert.deepEqual(errors, []);
   await ctx.close();
   console.log('cart browser checks passed');

@@ -56,7 +56,10 @@ export const lensImageId = body => typeof body?.lensImageId === 'string' && /^[A
 /** One Lens look: the image uploaded (or an image_id / a public URL), then the search. -> { data, ms, via } or
  *  { error: 'timeout' | 'upload' | 'http' | 'error', ms }. "No results" is an empty answer, not an error. Error details are
  *  never passed on: the requests carry the key. */
-export async function lensLookup({ image = null, imageId = '', imageUrl = '' } = {}, { key, market, fetchImpl = fetch, signal, ms = LENS_MS, now = () => performance.now() } = {}) {
+/** Lens's optional text query (`q`, with `type=all`): the words of the matched shelf tag, sent only when the app was sure of the
+ *  match (src/lib/price-tag.js lensQueryFor). Letters / digits / a few marks, at most 80 characters, or ''. */
+export const lensQueryOf = body => { const q = typeof body?.lensQ === 'string' ? nfkc(body.lensQ).replace(/[\u0000-\u001f\u007f<>"]+/g, ' ').replace(/\s+/g, ' ').trim() : ''; return q.length >= 2 && q.length <= 80 && (q.match(/\p{L}/gu) || []).length >= 2 ? q : ''; };
+export async function lensLookup({ image = null, imageId = '', imageUrl = '', q = '' } = {}, { key, market, fetchImpl = fetch, signal, ms = LENS_MS, now = () => performance.now() } = {}) {
   const t0 = now(), { hl, country } = lensLocale(market);
   const limit = AbortSignal.timeout(ms), sig = signal ? AbortSignal.any([signal, limit]) : limit;
   let via = imageId ? 'image_id' : image ? 'upload' : 'url';   // an image the phone uploaded already is not uploaded again
@@ -70,8 +73,8 @@ export async function lensLookup({ image = null, imageId = '', imageUrl = '' } =
       if (!up.ok || typeof u?.image_id !== 'string' || !u.image_id) { if (!imageUrl) return { error: limit.aborted ? 'timeout' : 'upload', ms: now() - t0 }; via = 'url'; }
       else imageId = u.image_id;
     }
-    const q = new URLSearchParams({ engine: 'google_lens', ...(imageId && via !== 'url' ? { image_id: imageId } : { url: imageUrl }), hl, country, api_key: key });
-    const r = await fetchImpl(LENS_ENDPOINT + '?' + q, { headers: { accept: 'application/json' }, signal: sig });
+    const params = new URLSearchParams({ engine: 'google_lens', ...(imageId && via !== 'url' ? { image_id: imageId } : { url: imageUrl }), ...(q ? { q, type: 'all' } : {}), hl, country, api_key: key });
+    const r = await fetchImpl(LENS_ENDPOINT + '?' + params, { headers: { accept: 'application/json' }, signal: sig });
     const d = await r.json().catch(() => null);
     if (d && typeof d.error === 'string' && /any results/i.test(d.error)) return { data: { visual_matches: [] }, ms: now() - t0, via };
     if (!r.ok || !d || typeof d !== 'object' || d.error) return { error: r.ok ? 'error' : 'http', ms: now() - t0 };
@@ -189,9 +192,11 @@ export function lensName(data) {
 
 // ---- the phone's print against Lens's numbers --------------------------------------------------------------------------------
 // Sizes, capacities and generations that tell variants apart (40 vs 44 mm, 1 vs 2 TB, 2nd vs 3rd generation).
-const ATTR_RE = /(?<![\p{L}\p{N}.])(\d+(?:\.\d+)?)\s*(mm|cm|inch|인치|gb|tb|ml|kg|g|l|mah|세대)(?![\p{L}\p{N}])/giu;
+// Counts (5입 vs 1입, 10개 vs 20개): a multipack is another product with another price (owner design 2026-12-09: a shelf tag's
+// count corrects Lens's title like a size does).
+const ATTR_RE = /(?<![\p{L}\p{N}.])(\d+(?:\.\d+)?)\s*(mm|cm|inch|인치|gb|tb|ml|kg|g|l|mah|세대|개입|입|개|팩)(?![\p{L}\p{N}])/giu;
 const GEN_RE = /(?<![\p{L}\p{N}])(?:(\d{1,2})\s*(?:st|nd|rd|th)?\s*gen(?:eration)?|gen(?:eration)?\s*(\d{1,2})|제\s*(\d{1,2})\s*세대)(?![\p{L}\p{N}])/giu;
-const unitOf = u => { const x = u.toLowerCase(); return x === '인치' ? 'inch' : x === '세대' ? 'gen' : x; };
+const unitOf = u => { const x = u.toLowerCase(); return x === '인치' ? 'inch' : x === '세대' ? 'gen' : ['개입', '입', '개', '팩'].includes(x) ? 'count' : x; };
 /** -> [{ unit, value, start, end, digits }] (value 0 never counts: "0g" sugar is a claim, not a size). */
 export function numberAttrs(text) {
   const s = nfkc(text), out = [];

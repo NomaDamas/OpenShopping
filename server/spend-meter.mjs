@@ -1,5 +1,5 @@
 // Measured model spend, read by the gateway for the experiment's daily dollar cap (server/experiment.mjs).
-// The engine appends one JSON line per model call to HOWMUCH_SPEND_FILE (engine/analytics, the same place
+// The engine appends one JSON line per model call to HOWMUCH_SPEND_FILE (HowMuch-hosting packages/analytics, the same place
 // that sends llm_call to PostHog): {"t":<ms>,"cost":<$ from tokens × MODEL_PRICES_JSON>,"searches":<hosted web searches>,
 // "keys":"server"|"byok","feature":…,"model":…}. A call made with the shopper's own key ("byok") costs us nothing and is left out.
 // Spend of a line = cost + searches × $0.005 (HOWMUCH_WEB_SEARCH_USD). Days are Korea time, like the experiment's.

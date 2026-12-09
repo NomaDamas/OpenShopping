@@ -1,4 +1,5 @@
 import { apiFetch } from './lib/engine-client.js';
+import { liftAvailable } from './lib/native-lift.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, ChevronUp, ExternalLink, Star, X, Check, Camera, Mic, MicOff, Send, Sparkles, ArrowLeftRight, Lock, Unlock, Eye, Trophy, Package, Wallet, Plus, Scale, Keyboard, ShoppingCart } from 'lucide-react';
 import { t, setLang, getLang, useLang, numberFormat } from './lib/i18n.js';
@@ -19,7 +20,8 @@ import { evaluate, jobFacts, rowFacts } from './lib/my-rules.js';
 import { verdictView, ruleLines } from './lib/rules-text.js';
 import { useRules, getRules } from './lib/rules-store.js';
 import { googleKeyOf, setGoogleKey, openKeys, useKeys } from './lib/byok.js';
-import { NeedKeys } from './Keys.jsx';
+import { trialMode as trialOnNow } from './lib/experiment.js';
+import { NeedKeys, limitCardText } from './Keys.jsx';
 
 export const REPO_URL = 'https://github.com/NomaDamas/OpenShopping';
 
@@ -59,7 +61,7 @@ export function stages(o) {
 const busy = o => ['segmenting', 'identifying', 'loading'].includes(o.phase);
 /** A card that can go into the cart: priced online (not a person, a type estimate, a market unit price or a tag-only card). */
 export const cartable = o => Boolean(o?.result && !busy(o) && !o.error && ['complete', 'completed', 'partial'].includes(o.phase) && !['type_estimate', 'market_unit'].includes(o.result.pricingMode) && (o.result.offers?.length || o.sellers?.length));
-export const stateText = o => o.phase === 'needKeys' ? t(o.byokCode === 'experiment_limit' ? 'exp.st' : 'st.needKeys') : o.error ? t('st.failed') : o.phase === 'segmenting' ? t('st.segmenting') : o.phase === 'identifying' ? t('st.identifying') : o.phase === 'loading' ? t('st.searching')
+export const stateText = o => o.phase === 'needKeys' ? (o.byokCode === 'experiment_limit' ? limitCardText(o.limitKind) : t('st.needKeys')) : o.error ? t('st.failed') : o.waiting ? t('busy.waiting') : o.phase === 'segmenting' ? t('st.segmenting') : o.phase === 'identifying' ? t('st.identifying') : o.phase === 'loading' ? t('st.searching')
   : o.phase === 'tagOnly' ? (o.storePrice ? '' : t('st.tagOnly')) : o.phase === 'research_unavailable' ? t('st.unavailable') : o.phase === 'followup_required' ? t('st.needModel') : o.visibility === 'reacquiring' ? t('st.reacquiring') : o.visibility === 'lost' ? t('st.lost') : '';
 export function priceOf(o, fun) {
   if (!o.result && o.preliminary && busy(o)) return formatPrice(o.preliminary.price, o.preliminary.currency || unitOpts().currency);
@@ -522,12 +524,14 @@ function ProductCard({ item, isActive = true, fun, open, cancel, onAddCart, canC
   const r = item.result, onlinePrice = priceOf(item, fun), last = busy(item) ? (item.activity || []).at(-1) : null, cut = item.selection?.cutoutDataUrl;
   const storeCur = item.storeCurrency || unitOpts().currency, storeText = item.storePrice ? formatPrice(item.storePrice, storeCur) : '';
   const unitText = item.unitLabel || (item.storePrice && item.sizeText ? unitLabelOf(item.storePrice, item.sizeText) : '');
-  const mainPrice = storeText || onlinePrice;
+  // A shelf tag matched by its text and an online price: both on one line, "매장 3,980원 · 온라인 3,450원".
+  const both = item.storeFrom === 'tag' && storeText && onlinePrice && !busy(item) && r;
+  const mainPrice = both ? `${t('card.store')} ${storeText} · ${t('card.online')} ${onlinePrice}` : storeText || onlinePrice;
   const originStr = typeof item.originCountry === 'string' ? item.originCountry : (typeof item.origin === 'string' ? item.origin : '');
   const sub = item.phase === 'person' ? ''
     : busy(item) ? (storeText ? [unitText, originStr, onlinePrice ? `${t('card.online')} ${onlinePrice}` : t('st.searching')].filter(Boolean).join(' · ') : (item.preliminary && !r ? t('price.prelim', { n: item.preliminary.count }) : last ? stepText(last) : stateText(item)))
-    : r && onlinePrice ? [storeText ? `${t('card.online')} ${onlinePrice}` : '', originStr, checkedText(item)].filter((x, i, a) => x && a.indexOf(x) === i && x !== mainPrice).join(' · ')
-    : [originStr, stateText(item)].filter(Boolean).join(' · ');
+    : r && onlinePrice ? [storeText && !both ? `${t('card.online')} ${onlinePrice}` : '', originStr, checkedText(item)].filter((x, i, a) => x && a.indexOf(x) === i && x !== mainPrice).join(' · ')
+    : [originStr, item.phase === 'needKeys' ? '' : stateText(item)].filter(Boolean).join(' · ');   // needKeys: its own line below and the ask row say why
   const optNote = r && !busy(item) ? optionNote(optionView(item)) : '';
   // Abroad: the home-currency value under the price, the once-per-trip question, and the "compare with home" line
   const cs = country.state(), conv = !busy(item) && mainPrice ? convOf(mainPrice, storeText ? storeCur : cardCurrency(r)) : '';
@@ -568,9 +572,10 @@ function ProductCard({ item, isActive = true, fun, open, cancel, onAddCart, canC
     if (d?.armed) { e.preventDefault(); onCardDragEnd?.(d, cancelled); }
   };
   return (
-    <div className={'card' + (isActive ? ' active' : '') + (arming ? ' arming' : '') + (askConv || askScan ? ' with-ask' : '') + (cv ? ' with-crit' : '')} data-object-id={item.id} data-phase={item.phase} onContextMenu={e => e.preventDefault()} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={e => onUp(e, false)} onPointerCancel={e => onUp(e, true)}>
+    <div className={'card' + (isActive ? ' active' : '') + (arming ? ' arming' : '') + (askConv || askScan || item.phase === 'needKeys' ? ' with-ask' : '') + (cv ? ' with-crit' : '')} data-object-id={item.id} data-phase={item.phase} onContextMenu={e => e.preventDefault()} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={e => onUp(e, false)} onPointerCancel={e => onUp(e, true)}>
       <button className="card-main" onClick={() => open(item.id)}>
-        {cut ? <img alt="" src={cut} draggable={false} /> : <span className="card-blank" />}
+        {item.tagThumb ? <span className="card-tagthumb" style={{ width: Math.round(52 * Math.min(1.4, Math.max(.6, item.tagThumb.aspect || 1))) }}><img alt="" src={item.tagThumb.src} draggable={false} /><i className="tag-ring" style={{ left: item.tagThumb.ring.left + '%', top: item.tagThumb.ring.top + '%', width: item.tagThumb.ring.width + '%', height: item.tagThumb.ring.height + '%' }} /></span>
+          : cut ? <img alt="" src={cut} draggable={false} /> : <span className="card-blank" />}
         <span className="card-text"><span className="card-name">{nameOf(item)}{unitText && <span className="card-unit-pill">{unitText}</span>}</span>
           {busy(item) && !mainPrice ? <span className="skeleton" /> : <span className={'card-price' + (busy(item) && !storeText ? ' prelim' : '') + (mainPrice.length > 11 ? ' long' : '')}>{mainPrice || stateText(item)}</span>}
           {optNote && <span className="card-opt">{optNote}</span>}
@@ -578,7 +583,7 @@ function ProductCard({ item, isActive = true, fun, open, cancel, onAddCart, canC
           {sub && <span className={'card-sub' + (busy(item) ? ' live' : '')}>{sub}</span>}
           {conv && <span className="card-conv">{conv}</span>}
           {tagOnly && !mainPrice && <span className="card-sub">{tagModeText(cs)}</span>}
-          {item.phase === 'needKeys' && <span className="card-sub">{t(item.byokCode === 'experiment_limit' ? 'exp.card' : item.byokCode === 'byok_invalid' ? 'keys.need.invalid' : item.byokCode === 'byok_quota' ? 'keys.need.quota' : 'keys.need')}</span>}
+          {item.phase === 'needKeys' && item.byokCode !== 'experiment_limit' && <span className="card-sub">{t(item.byokCode === 'byok_invalid' ? 'keys.need.invalid' : item.byokCode === 'byok_quota' ? 'keys.need.quota' : 'keys.need')}</span>}
           {hl && <span className={'card-home ' + hl.status}>{hl.status === 'found' ? <>{hl.flag} {t('home.lowest', { c: hl.name })} {hl.best}{hl.bestTag}{hl.verdict && <b className={'home-verdict ' + hl.kind}>{hl.verdict}</b>}</> : hl.text}</span>}</span>
       </button>
       {busy(item) && <div className="card-busy" aria-hidden="true"><span className="card-busy-sheen" /><span className="card-busy-ring" /></div>}
@@ -594,7 +599,7 @@ function ProductCard({ item, isActive = true, fun, open, cancel, onAddCart, canC
       </div>}
       {askConv && <div className="card-ask" role="group" aria-label={t('conv.ask', moneyVars(cs))}><span>{t('conv.ask', moneyVars(cs))}</span>
         <button className="act-chip" onClick={() => country.answerConvert(false)}>{t('conv.no')}</button><button className="act-chip primary" onClick={() => country.answerConvert(true)}>{t('conv.yes')}</button></div>}
-      {item.phase === 'needKeys' && <NeedKeys code={item.byokCode} className="card-ask" />}
+      {item.phase === 'needKeys' && <NeedKeys code={item.byokCode} kind={item.limitKind} className="card-ask" />}
       {askScan && <div className="card-ask card-rules" role="group" aria-label={t('rules.needIngr')}><span>{t('rules.needIngr')}</span>
         <button className="act-chip primary" onClick={() => onScanIngredients(item.id)}><Camera size={14} />{t('detail.scanIngredients')}</button></div>}
     </div>
@@ -975,7 +980,7 @@ export function Detail({ o, close, click, fun, beginLabel, onType, onOption, onA
         : o.error ? <div className="dt-part"><p>{o.error}</p></div>
         : o.phase === 'research_unavailable' ? <div className="dt-part"><p>{t('detail.unavailable')}</p></div>
         : o.phase === 'tagOnly' ? <div className="dt-part"><p>{tagModeText(cs)}</p></div>
-        : o.phase === 'needKeys' ? <div className="dt-part"><NeedKeys code={o.byokCode} /></div>
+        : o.phase === 'needKeys' ? <div className="dt-part"><NeedKeys code={o.byokCode} kind={o.limitKind} /></div>
         : <div className="dt-part">
             <small className="dt-cap">{mode === 'market_unit' ? t('price.market') : t('detail.online')}</small>
             <div className="dt-price">{big}</div>{bigConv && <div className="dt-conv">{bigConv}</div>}
@@ -1084,7 +1089,7 @@ function Advanced({ skin, setSkin, glasses, setGlasses, fun, setFun, memShare, s
     <button type="button" className="row adv-head" aria-expanded={open} onClick={() => setOpen(o => !o)}><span>{t('settings.advanced')}</span><ChevronDown size={20} className="adv-chev" /></button>
     {open && <div className="adv-body">
       {setSkin && <div className="row"><span>{t('settings.skin')}</span><div className="seg" role="group" aria-label={t('settings.skin')}>
-        {[['frame', t('skin.frame')], ['ar', t('skin.ar')]].map(([k, n]) => <button key={k} className={skin === k ? 'on' : ''} aria-pressed={skin === k} onClick={() => setSkin(k)}>{n}</button>)}</div></div>}
+        {[['frame', t('skin.frame')], ...(liftAvailable() || import.meta.env?.VITE_HOWMUCH_NO_AR !== '1' ? [['ar', t('skin.ar')]] : [])].map(([k, n]) => <button key={k} className={skin === k ? 'on' : ''} aria-pressed={skin === k} onClick={() => setSkin(k)}>{n}</button>)}</div></div>}
       {setGlasses && <div className="row"><span>{t('settings.glasses')}</span><Switch on={glasses} label={t('settings.glasses')} onClick={() => setGlasses(!glasses)} /></div>}
       <div className="row"><span>{t('settings.localStore')}<small className="row-note">{t('settings.localStoreNote')}{getLocalStorePref() && getLocalHint() ? ' · ' + getLocalHint() : ''}</small></span><Switch on={getLocalStorePref()} label={t('settings.localStore')} onClick={() => setLocalStorePref(!getLocalStorePref())} /></div>
       <div className="row"><span>{t('settings.fun')}</span><Switch on={fun} label={t('settings.fun')} onClick={() => setFun(!fun)} /></div>
@@ -1232,7 +1237,7 @@ export function SettingsSheet({ close, fun, setFun, fontSize, setFontSize, skin,
       {[['en', 'English'], ['ko', '한국어'], ['zh', '中文']].map(([k, n]) => <button key={k} className={lang === k ? 'on' : ''} aria-pressed={lang === k} onClick={() => setLang(k)}>{n}</button>)}</div></div>
     {setFontSize && <div className="row"><span>{t('settings.font')}</span><div className="seg" role="group" aria-label={t('settings.font')}>
       {[['s', t('font.s')], ['m', t('font.m')], ['l', t('font.l')]].map(([k, n]) => <button key={k} className={fontSize === k ? 'on' : ''} aria-pressed={fontSize === k} onClick={() => setFontSize(k)}>{n}</button>)}</div></div>}
-    <KeysRow close={close} />
+    {!trialOnNow() && <KeysRow close={close} />}
     {onOpenRules && <button type="button" className="row row-pick" data-row="rules" aria-label={t('rules.title') + ': ' + (nRules ? t('rules.count', { n: nRules }) : t('rules.none'))} onClick={onOpenRules}>
       <span>{t('rules.title')}</span><span className="row-val">{nRules ? t('rules.count', { n: nRules }) : <small>{t('rules.none')}</small>}<ChevronRight size={15} /></span></button>}
     {/* the two countries: one row each, tapping opens the country list (a bottom sheet) */}

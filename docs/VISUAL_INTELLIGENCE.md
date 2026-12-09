@@ -46,11 +46,11 @@ HowMuch combines real-time camera segmentation and price research with an in-sto
    - **Quick chips:** `가성비 최고?`, `아까 거랑 비교`, `뭐가 제일 나아?` (opened from the ✦ button only).
    - The old one-tap `⇄` buttons were removed: drag and voice cover the same need without extra chrome.
 
-6. **Country-aware unit prices and search market**. Every unit price on screen comes from `src/lib/units.js` (shared by browser and server). Compare verdicts are stated in the pack you actually buy; the per-unit gap, trade-offs and a weight-vs-volume note are small lines under the verdict.
+6. **Country-aware unit prices and search market**: see `PRODUCT_DECISIONS.md` §8 and §12. Every unit price on screen comes from `src/lib/units.js` (shared by browser and server). Compare verdicts are stated in the pack you actually buy; the per-unit gap, trade-offs and a weight-vs-volume note are small lines under the verdict.
 
 ---
 
-## Voice Bridge (`src/lib/voice.js`)
+## Voice Bridge (`src/lib/voice.js` & `native/ios/Shell/Voice.swift`)
 
 - **iOS App Shell:** `VoiceBridge` (`WKScriptMessageHandler` named `voice`) uses `SFSpeechRecognizer` + `AVAudioEngine` input taps to stream live Korean/English partial transcripts and ~30 Hz smoothed RMS loudness into `window.__howmuchVoice`. Requires `NSMicrophoneUsageDescription` and `NSSpeechRecognitionUsageDescription` in `Shell/Info.plist`.
 - **Web Browsers:** falls back to `SpeechRecognition` / `webkitSpeechRecognition` plus `getUserMedia({ audio: true })` with Web Audio `AnalyserNode` for live loudness. The gateway's `Permissions-Policy` permits `microphone=(self)`.

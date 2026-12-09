@@ -129,3 +129,12 @@ test('fromEdge: the Worker secret unlocks the visitor address; a wrong or missin
   assert.equal(fromEdge({ headers: { 'x-howmuch-client-ip': '1.2.3.4' } }, 's3cret-value'), null);
   assert.equal(fromEdge({ headers: { 'x-howmuch-edge': '', 'x-howmuch-client-ip': '1.2.3.4' } }, ''), null, 'no secret configured: never trusted');
 });
+
+test('public site: security headers on every answer', async () => {
+  const { publicHandler, SECURITY_HEADERS } = await import('./analyze.mjs');
+  const set = {}; const res = { setHeader: (k, v) => { set[k] = v; }, writeHead() { return this; }, end() {} , headersSent: false };
+  const h = publicHandler({ api: { public: () => {} }, publicHost: 'how-much.test', appOnly: false });
+  try { h({ url: '/nope', method: 'GET', headers: { host: 'how-much.test' } }, res); } catch {}
+  for (const [k] of SECURITY_HEADERS) assert.ok(set[k], k);
+  assert.equal(set['x-frame-options'], 'DENY');
+});

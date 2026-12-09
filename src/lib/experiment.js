@@ -9,6 +9,9 @@ import { track } from './analytics.js';
 import { getLang } from './i18n.js';
 
 export const PRICE_SEEN = 4900;
+/** The yearly plan next to it: ₩39,000 a year (₩3,250 a month, 34 % less than 12 × ₩4,900). */
+export const PRICE_YEARLY = 39000;
+export const PLANS = { monthly: PRICE_SEEN, yearly: PRICE_YEARLY };
 export const GITHUB_URL = 'https://github.com/NomaDamas/OpenShopping';
 const A2HS_KEY = 'howmuch-a2hs-seen';
 const kstDay = t => new Date(t + 9 * 3600e3).toISOString().slice(0, 10);
@@ -27,7 +30,7 @@ export function blockedKind() {
   if (!trialMode()) return '';
   // a day's limit known from an earlier Korea day (a tab left open overnight) or past its reset time: the server decides again
   const now = Date.now(), stale = fetchedAt && kstDay(fetchedAt) !== kstDay(now);
-  if (['device_day', 'daily'].includes(status.limit?.kind) && (stale || (status.limit.resetAt && now >= Date.parse(status.limit.resetAt)))) { void refreshExperiment(); return ''; }
+  if (['device_day', 'daily', 'soon'].includes(status.limit?.kind) && (stale || (status.limit.resetAt && now >= Date.parse(status.limit.resetAt)))) { void refreshExperiment(); return ''; }
   if (stale && !status.limit) { void refreshExperiment(); return status.left && status.left.total <= 0 ? 'device_total' : ''; }
   if (status.limit?.kind) return status.limit.kind;
   if (status.left && status.left.total <= 0) return 'device_total';
@@ -54,22 +57,26 @@ export function showLimit(kind, resetAt = null, via = 'scan') {
   status = { ...status, ...(['daily', 'total', 'ended'].includes(kind) ? { open: false } : {}), limit: status.limit?.kind === kind ? status.limit : ['device_day', 'device_total'].includes(kind) ? null : { kind, resetAt }, ...(kind === 'device_day' && status.left ? { left: { ...status.left, today: 0 } } : {}), ...(kind === 'device_total' && status.left ? { left: { today: 0, total: 0 } } : {}) };
   limit = { kind, resetAt: resetAt || null, at: Date.now() }; emit();
   track('experiment_limit', { kind, via });
-  if (kind === 'device_total') track('paywall_view', { price: PRICE_SEEN });
+  if (kind === 'device_total') track('paywall_view', { price: PRICE_SEEN, price_yearly: PRICE_YEARLY, surface: inStoreApp() ? 'app_survey' : 'web' });
 }
 export function closeLimit() { if (limit) { limit = null; emit(); } }
 /** The card's "자세히": the screen for the limit that applies now. */
 export function reopenLimit() { const k = blockedKind() || 'device_day'; limit = { kind: k, resetAt: status.limit?.kind === k ? status.limit.resetAt : null, at: Date.now() }; emit(); }
-/** The fake door: "월 4,900원으로 계속 쓰기" → the waitlist ("가격이 정해지면 알려드릴게요"). */
-export function paywallClick() { track('paywall_click', { price: PRICE_SEEN }); openWaitlist('device_total', true); }
-export function openWaitlist(source = 'ended', wantsPaid = false) { limit = null; waitlist = { source, wantsPaid }; emit(); track('waitlist_view', { source, wantsPaid }); }
+/** The fake door: "월 4,900원" or "연 39,000원" → the waitlist ("가격이 정해지면 알려드릴게요"). plan: monthly | yearly. */
+export function paywallClick(plan = 'monthly') { plan = plan === 'yearly' ? 'yearly' : 'monthly'; track('paywall_click', { price: PLANS[plan], plan, surface: inStoreApp() ? 'app_survey' : 'web' }); openWaitlist('device_total', true, plan); }
+/** In the store apps the price is a survey answer, never a sale (App Store 3.1.1 / Play payments: no purchase outside in-app
+ *  purchase, no link to one): "월 4,900원" / "연 39,000원" / "유료면 안 쓸래요", then the optional launch notice. */
+export const inStoreApp = () => /\bHowMuchApp\b/.test(globalThis.navigator?.userAgent || '');
+export function paywallDecline() { track('paywall_decline', { surface: inStoreApp() ? 'app_survey' : 'web' }); openWaitlist('device_total', false); }
+export function openWaitlist(source = 'ended', wantsPaid = false, plan = null) { limit = null; waitlist = { source, wantsPaid, ...(wantsPaid && plan ? { plan } : {}) }; emit(); track('waitlist_view', { source, wantsPaid, ...(wantsPaid && plan ? { plan } : {}) }); }
 export function closeWaitlist() { if (waitlist) { waitlist = null; emit(); } }
 /** POST /api/waitlist. -> 'ok' | 'invalid_email' | 'consent_required' | 'rate_limited' | 'failed'. The email goes to our server only. */
-export async function submitWaitlist({ email, consent, wantsPaid, source }, { fetchImpl = (...a) => globalThis.fetch(...a) } = {}) {
+export async function submitWaitlist({ email, consent, wantsPaid, source, plan = null }, { fetchImpl = (...a) => globalThis.fetch(...a) } = {}) {
   if (consent !== true) return 'consent_required';
   if (!/^[^\s@]{1,64}@[^\s@]+\.[^\s@]{2,}$/.test(String(email || '').trim())) return 'invalid_email';
   try {
-    const r = await fetchImpl('/api/waitlist', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: String(email).trim(), consent: true, wantsPaid: wantsPaid === true, priceSeen: PRICE_SEEN, source, lang: getLang() }) });
-    if (r.ok) { track('waitlist_submitted', { wantsPaid: wantsPaid === true, source }); return 'ok'; }
+    const r = await fetchImpl('/api/waitlist', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: String(email).trim(), consent: true, wantsPaid: wantsPaid === true, priceSeen: plan === 'yearly' ? PRICE_YEARLY : PRICE_SEEN, source, lang: getLang() }) });
+    if (r.ok) { track('waitlist_submitted', { wantsPaid: wantsPaid === true, source, ...(wantsPaid === true && plan ? { plan } : {}) }); return 'ok'; }
     if (r.status === 429) return 'rate_limited';
     const e = (await r.json().catch(() => null))?.error; return ['invalid_email', 'consent_required'].includes(e) ? e : 'failed';
   } catch { return 'failed'; }

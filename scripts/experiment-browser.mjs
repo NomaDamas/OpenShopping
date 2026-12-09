@@ -12,7 +12,7 @@ import { chromium } from 'playwright';
 process.env.VITE_POSTHOG_KEY = 'phc_experiment_test'; process.env.VITE_POSTHOG_HOST = 'https://ph.test';
 const { createServer } = await import('vite');
 const shots = process.env.HOWMUCH_SHOTS;
-const server = await createServer({ cacheDir: 'node_modules/.vite-experiment', server: { host: '127.0.0.1', port: 0, hmr: false, watch: null }, logLevel: 'error' });
+const server = await createServer({ cacheDir: 'node_modules/.vite-howmuch-experiment', server: { host: '127.0.0.1', port: 0, hmr: false, watch: null }, logLevel: 'error' });
 let browser;
 const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'POST, OPTIONS' };
 const EMAIL = 'trial.person@mailbox.test';
@@ -23,8 +23,8 @@ const answer = name => { const o = { id: 'a', title: name, url: 'https://shop.ex
 const tomorrow = () => new Date(Date.now() + 86400e3).toISOString();
 
 /** One phone browser. exp: { perDay, perTotal, usedToday, usedTotal, limit } — the stub server's state; research(body, exp) → { status, json }. */
-async function open({ onboarded = true, lang = 'ko', exp, research } = {}) {
-  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, deviceScaleFactor: 2, timezoneId: 'Asia/Seoul' });
+async function open({ onboarded = true, lang = 'ko', exp, research, app = false } = {}) {
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, deviceScaleFactor: 2, timezoneId: 'Asia/Seoul', ...(app ? { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 HowMuchApp/0.2.0' } : {}) });
   await ctx.addInitScript(([onboarded, lang]) => {
     if (onboarded) localStorage.setItem('howmuch-onboarded', '1'); localStorage.setItem('howmuch-lang', lang); localStorage.setItem('howmuch-region', 'KR');
     const c = document.createElement('canvas'); c.width = 480; c.height = 720; const g = c.getContext('2d');
@@ -124,6 +124,7 @@ try {
     const text = (await sheet.innerText()).replace(/\s+/g, ' ');
     assert.ok(text.includes('무료 체험 4번을 다 쓰셨어요'), text);
     const door = f.page.getByRole('button', { name: '월 4,900원으로 계속 쓰기' }); await door.waitFor();
+    await sheet.getByRole('button', { name: '연 39,000원 (34% 할인)' }).waitFor(); await f.page.waitForTimeout(600);   // the yearly plan next to the monthly one
     if (shots) await f.page.screenshot({ path: shots + '/experiment-device-total.png' });
     assert.ok(await waitEvent(f, 'paywall_view'), 'paywall_view');
     await door.click();
@@ -143,6 +144,68 @@ try {
     await f.page.waitForTimeout(5500);   // the analytics batch flushes every 5 s
     assert.ok(!JSON.stringify(f.events).includes('mailbox.test'), 'the email never reaches analytics');
     assert.ok(await waitEvent(f, 'experiment_limit', p => p.kind === 'device_total'));
+    assert.deepEqual(f.errors, []); await f.ctx.close();
+  }
+
+  // 2b. the yearly plan: its own click and price on the waitlist
+  {
+    const exp = { perDay: 2, perTotal: 4, usedToday: 0, usedTotal: 4 };
+    const f = await open({ exp, research: counting(['Galaxy Buds 3']) });
+    await f.page.locator('.crosshair').waitFor(); await f.page.waitForTimeout(800); await scanAt(f);
+    const sheet = f.page.locator('.exp-sheet[data-kind="device_total"]'); await sheet.waitFor({ timeout: 15000 });
+    await sheet.getByRole('button', { name: '연 39,000원 (34% 할인)' }).click();
+    const wl = f.page.locator('.exp-wl[data-source="device_total"]'); await wl.waitFor();
+    assert.ok((await wl.innerText()).includes('연 39,000원으로 계속 쓰기'), 'the waitlist names the yearly plan');
+    await wl.getByRole('textbox', { name: '이메일' }).fill(EMAIL); await wl.locator('.exp-consent input').check();
+    await wl.getByRole('button', { name: '알림 받기' }).click(); await wl.locator('.exp-done').waitFor();
+    assert.equal(f.calls.waitlist[0].priceSeen, 39000);
+    const click = await waitEvent(f, 'paywall_click'); assert.equal(click.properties.plan, 'yearly'); assert.equal(click.properties.price, 39000);
+    assert.equal((await waitEvent(f, 'waitlist_submitted')).properties.plan, 'yearly');
+    assert.deepEqual(f.errors, []); await f.ctx.close();
+  }
+
+  // 2d. inside the store apps: the prices are a survey (nothing sold), with "I wouldn't pay"
+  {
+    const exp = { perDay: 2, perTotal: 4, usedToday: 0, usedTotal: 4 };
+    const f = await open({ exp, research: counting(['Galaxy Buds 3']), app: true });
+    await f.page.locator('.crosshair').waitFor(); await f.page.waitForTimeout(800); await scanAt(f);
+    const sheet = f.page.locator('.exp-sheet[data-kind="device_total"]'); await sheet.waitFor({ timeout: 15000 }); await f.page.waitForTimeout(600);
+    const text = (await sheet.innerText()).replace(/\s+/g, ' ');
+    for (const s of ['짧은 설문', '월 4,900원', '연 39,000원', '유료면 안 쓸래요', '판매나 결제는 없어요']) assert.ok(text.includes(s), 'app survey says: ' + s + ' — ' + text);
+    assert.ok(!/계속 쓰기|할인/.test(text), 'no selling words in the app: ' + text);
+    if (shots) await f.page.screenshot({ path: shots + '/experiment-app-survey.png' });
+    assert.equal((await waitEvent(f, 'paywall_view')).properties.surface, 'app_survey');
+    await sheet.getByRole('button', { name: '유료면 안 쓸래요' }).click();
+    assert.ok(await waitEvent(f, 'paywall_decline', p => p.surface === 'app_survey'), 'paywall_decline');
+    await f.page.locator('.exp-wl[data-source="device_total"]').waitFor();
+    await f.page.getByRole('button', { name: '닫기' }).first().click().catch(() => {});
+    assert.deepEqual(f.errors, []); await f.ctx.close();
+  }
+  {
+    const exp = { perDay: 2, perTotal: 4, usedToday: 0, usedTotal: 4 };
+    const f = await open({ exp, research: counting(['Galaxy Buds 3']), app: true });
+    await f.page.locator('.crosshair').waitFor(); await f.page.waitForTimeout(800); await scanAt(f);
+    const sheet = f.page.locator('.exp-sheet[data-kind="device_total"]'); await sheet.waitFor({ timeout: 15000 });
+    await sheet.getByRole('button', { name: '연 39,000원' }).click();
+    const wl = f.page.locator('.exp-wl[data-source="device_total"]'); await wl.waitFor();
+    assert.ok((await wl.innerText()).includes('답해 주셔서 고마워요'), 'thanks, not a sale');
+    const click = await waitEvent(f, 'paywall_click'); assert.equal(click.properties.plan, 'yearly'); assert.equal(click.properties.surface, 'app_survey');
+    assert.deepEqual(f.errors, []); await f.ctx.close();
+  }
+
+  // 2c. before the beta opens: the card says it opens soon — never "used up", never "my own keys"
+  {
+    const exp = { perDay: 12, perTotal: 60, usedToday: 0, usedTotal: 0, limit: { kind: 'soon', resetAt: tomorrow() } };
+    const f = await open({ exp, research: counting(['Galaxy Buds 3']) });
+    await f.page.locator('.crosshair').waitFor(); await f.page.waitForTimeout(800); await scanAt(f);
+    const sheet = f.page.locator('.exp-sheet[data-kind="soon"]'); await sheet.waitFor({ timeout: 15000 });
+    await f.page.getByRole('button', { name: '닫기', exact: true }).click(); await sheet.waitFor({ state: 'detached' });
+    const card = f.page.locator('.card[data-phase="needKeys"]'); await card.waitFor();
+    const text = await card.innerText();
+    assert.ok(!/다 썼어요|내 키로/.test(text), 'soon card: ' + text);
+    assert.equal(await card.getByRole('button', { name: '자세히' }).count(), 1);
+    if (shots) await f.page.screenshot({ path: shots + '/experiment-soon-card.png' });
+    assert.equal(f.calls.research.length, 0, 'no request before the start');
     assert.deepEqual(f.errors, []); await f.ctx.close();
   }
 
@@ -177,13 +240,14 @@ try {
     assert.deepEqual(f.errors, []); await f.ctx.close();
   }
 
-  // 5. onboarding: the keys page says keys are optional during the free trial (English)
+  // 5. onboarding: during the free beta there is no keys page at all (it runs on our keys) — Where do you shop → the next page is not "Connect your keys"
   {
     const exp = { perDay: 2, perTotal: 4, usedToday: 0, usedTotal: 0 };
     const f = await open({ onboarded: false, lang: 'en', exp, research: counting(['x']) });
     await f.page.getByRole('button', { name: 'Next', exact: true }).click(); await f.page.getByRole('heading', { name: 'Where do you shop?' }).waitFor();
-    await f.page.getByRole('button', { name: 'Next', exact: true }).click(); await f.page.getByRole('heading', { name: 'Connect your keys' }).waitFor();
-    assert.match(await f.page.locator('.ob-keys').innerText(), /During the free trial you don’t need keys/);
+    await f.page.getByRole('button', { name: 'Next', exact: true }).click(); await f.page.waitForTimeout(600);
+    assert.equal(await f.page.getByRole('heading', { name: 'Connect your keys' }).count(), 0, 'no keys page during the beta');
+    assert.equal(await f.page.locator('.ob-keys').count(), 0);
     assert.deepEqual(f.errors, []); await f.ctx.close();
   }
   console.log('experiment browser: ok');

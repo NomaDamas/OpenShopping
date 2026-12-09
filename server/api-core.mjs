@@ -8,6 +8,7 @@ import { lensDataUrlOf, lensImageIdOf } from './lens-image.mjs';
 import { parseByok, byokCodeOf, byokError } from '../src/lib/byok-core.js';
 import { userGoogleKey } from './image-lookup.mjs';
 import { cleanCriteria } from '../src/lib/criteria.js';
+import { cleanTags } from '../src/lib/price-tag.js';
 
 /** The shopper's keys (BYOK), re-checked: the clean copy or null. */
 export const cleanByok = (raw, { allowCustom = false } = {}) => { const p = parseByok(raw, { allowCustom }); return p.ok && p.byok ? p.byok : null; };
@@ -26,12 +27,22 @@ export function researchBody(input, { jobId = uuid(), allowCustom = false } = {}
     ...(input.labelDataUrl && {labelDataUrl:input.labelDataUrl}), ...(input.modelHint && {modelHint:input.modelHint}), ...(input.labelText && {labelText:input.labelText}), ...(Array.isArray(input.printedLines) && input.printedLines.length && {printedLines:input.printedLines.slice(0,16)}), ...(typeof input.printedName==='string' && input.printedName.trim() && {printedName:input.printedName.trim().slice(0,80)}), ...(input.imageSearch===true && {imageSearch:true}), ...(input.imageSearch===true && userGoogleKey(input.googleKey) && {googleKey:userGoogleKey(input.googleKey)}), ...(input.region && {region:input.region}), ...(Array.isArray(input.extraRegions)&&input.extraRegions.length && {extraRegions:input.extraRegions}), ...(input.overseas===true && {overseas:true}), ...(input.sites && {sites:input.sites}), ...(typeof input.currency==='string' && /^[A-Z]{3}$/.test(input.currency) && {currency:input.currency}), ...(typeof input.residence==='string' && /^[A-Za-z]{2}$/.test(input.residence.trim()) && {residence:input.residence.trim().toUpperCase()}), ...(typeof input.residenceCurrency==='string' && /^[A-Z]{3}$/.test(input.residenceCurrency) && {residenceCurrency:input.residenceCurrency}), ...(typeof input.convert==='boolean' && {convert:input.convert}), ...(input.localStoreBeta===true && {localStoreBeta:true}), ...(input.localStoreBeta===true && typeof input.locationHint==='string' && input.locationHint.trim() && {locationHint:input.locationHint.trim().slice(0,60)}), ...(typeof input.question==='string' && input.question.trim() && {question:input.question.trim().slice(0,240)}), ...(['price','ingredients','used','recommend'].includes(input.intent) && {intent:input.intent}), ...(Array.isArray(input.criteria) && input.criteria.length && {criteria:cleanCriteria(input.criteria)}),
     // Google Lens (server/lens-image.mjs): the shopper's own keys (BYOK, parsed above: model key + SerpApi key) for this request only (never logged or stored), the app's
     // Lens copy of the photo (<= 500 KB), an image_id the phone uploaded itself, and the optional public URL (set by run() only).
+    // Shelf price tags (src/lib/price-tag.js): the ones the phone read (with how long it took), or the downscaled full frame for the
+    // engine's one tag-reading call; Lens's text query when the app was sure which tag is this product's.
+    ...(Array.isArray(input.tags) && { tags: cleanTags(input.tags), ...(Number.isFinite(input.tagMs) && input.tagMs >= 0 && { tagMs: Math.round(Math.min(input.tagMs, 60000)) }) }),
+    ...(!Array.isArray(input.tags) && typeof input.tagFrameDataUrl === 'string' && input.tagFrameDataUrl.length <= 700000 && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(input.tagFrameDataUrl) && { tagFrameDataUrl: input.tagFrameDataUrl }),
+    ...(typeof input.lensQ === 'string' && input.lensQ.trim() && { lensQ: input.lensQ.trim().slice(0, 80) }),
     ...(byok && { byok }), ...(lensDataUrlOf(input.lensDataUrl) && { lensDataUrl: input.lensDataUrl }), ...(lensImageIdOf(input.lensImageId) && { lensImageId: input.lensImageId }), ...(typeof input.lensImageUrl === 'string' && input.lensImageUrl.startsWith('https://') && { lensImageUrl: input.lensImageUrl }),
     imageDataUrl: image, cutoutDataUrl: cutout, selection: input.selection, locale: input.locale || 'en-US',
     tools: ['agent_web_search']
   };
 }
 
+/** A `tags` phase (or a result's `tags`) as the app may see it: clean tags, the matched index (or -1), counts and the reading time. */
+export function tagPhase(e = {}) {
+  const tags = cleanTags(e.tags ?? e.list), i = Number.isInteger(e.matched) && e.matched >= 0 && e.matched < tags.length ? e.matched : -1;
+  return { phase: 'tags', source: ['device', 'server'].includes(e.source) ? e.source : 'server', tags, matched: i, ms: Number.isFinite(e.ms) && e.ms >= 0 ? Math.round(Math.min(e.ms, 120000)) : 0 };
+}
 /** The engine's research events (one parsed object each) → what the app may see. `onPhase` gets the filtered phases; `event()`
  *  throws for an error event; `result()` is the checked final answer (or null). */
 export function researchEvents(onPhase) {
@@ -43,6 +54,8 @@ export function researchEvents(onPhase) {
       if (event.result && event.phase === undefined) { result = validated(event.result); return; }   // a phase may carry an answer too (reused): never the final one
       if (event.phase === 'preliminary') { if (Number.isFinite(event.price) && event.price > 0 && event.price < 1e10 && Number.isInteger(event.count)) onPhase?.({ phase: 'preliminary', price: event.price, count: Math.min(event.count, 99), currency: SUPPORTED_CURRENCIES.has(event.currency) ? event.currency : 'KRW' }); return; }
       if (event.phase === 'progress') { const st = safeStep(event.step); if (st) onPhase?.({ phase: 'progress', step: st }); return; }
+      // The shelf tags the engine read in the frame (no text reader on this device): clean copies only, for the card.
+      if (event.phase === 'tags') { if (!result) onPhase?.(tagPhase(event)); return; }
       // The same product verified within the last hours: shown at once with its age while the research refreshes it.
       if (event.phase === 'reused') { if (!result && event.result) { let r = null; try { r = validated(event.result); } catch { /* not shown */ } if (r?.reuse && r.status === 'complete') onPhase?.({ phase: 'reused', result: r }); } return; }
       // The first 'researching' event starts the phase; later ones may carry the early object name and must pass through too.

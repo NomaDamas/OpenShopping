@@ -35,11 +35,13 @@ import {recordAnonymousEvent} from './lib/telemetry.js';
 import {trackPreview} from './lib/preview-track.js';
 import GhostLayer from './GhostLayer.jsx';
 import {lift,liftAvailable} from './lib/native-lift.js';
-import {ocrAvailable,readLines} from './lib/native-ocr.js';
+import {ocrAvailable,readLines,readFrame} from './lib/native-ocr.js';
+import {startTagRead,requestFields,decideTag,tagThumb,tagSize} from './lib/scan-tags.js';
+import {matchTag,unionBox,hasPrice} from './lib/price-tag.js';
 import {smoothContoursPath} from './lib/smooth-path.js';
 import {createVoiceController} from './lib/voice.js';
 import {parseModeCommand,isChooseQuestion,parseOptionCommand,parseCartCommand,VOICE_WORDS} from './lib/voice-commands.js';
-import {cart,buildLine,FRESH_MS,CART_KEY} from './lib/cart.js';
+import {cart,buildLine,cartAddEvent,FRESH_MS,CART_KEY} from './lib/cart.js';
 import {CartButton,CartSheet} from './Cart.jsx';
 import {RulesSheet} from './Rules.jsx';
 import {parseRulesCommand,applyRulesCommand} from './lib/my-rules.js';
@@ -61,7 +63,7 @@ import {useAccount} from './lib/account.js';
 import {DemoLayer} from './Demo.jsx';
 import OnboardingHost from './Onboarding.jsx';
 import {dataUrlBytes,shrinkForLens,LENS_MAX_BYTES} from './lib/lens.js';
-import {Dock,Tag,Detail,ItemsSheet,ManualUnitSheet,SitesSheet,ShelfPanel,SettingsSheet,AskBar,ScanDots,CountryPrompts,CountrySheet,dual,imageSearchOn,googleKey,nameOf,stateText,priceOf,cartable,verdictOfJob,verdictOfRow} from './ui.jsx';
+import {Sheet,Dock,Tag,Detail,ItemsSheet,ManualUnitSheet,SitesSheet,ShelfPanel,SettingsSheet,AskBar,ScanDots,CountryPrompts,CountrySheet,dual,imageSearchOn,googleKey,nameOf,stateText,priceOf,cartable,verdictOfJob,verdictOfRow} from './ui.jsx';
 import {country,useCountry,onCountryEvent,convertWith,parseCountryCommand,supported as shopSearch,marketOf} from './lib/country.js';
 import {setConverter,homeCompare,currencyName,toParticle,countryName} from './lib/price-card.js';
 // Two countries (src/lib/country.js): country codes only in analytics; home-currency values computed in code from the ECB table.
@@ -154,7 +156,10 @@ const boxSelection = input => {
 const canCapture=video=>!!(video?.videoWidth&&video.videoHeight&&video.readyState>=2&&video.srcObject?.getVideoTracks().some(t=>t.readyState==='live'&&t.enabled&&!t.muted));
 const person=s=>/^(person|human|사람)$/i.test(String(s.kind||s.category||s.label||s.type||'').trim())||s.isPerson===true;
 function funPref(){try{return localStorage.getItem('howmuch-fun')!=='off'}catch{return true}}
-function skinPref(){try{return localStorage.getItem('howmuch-skin')==='ar'?'ar':'frame'}catch{return 'frame'}}
+// AR mode (Beta) needs a cut-out: the iPhone app's own (Lift) or a segmentation server. A build without one (the hosted web link:
+// VITE_HOWMUCH_NO_AR=1) hides it, and a saved choice falls back to the frame style.
+export const arAllowed=()=>liftAvailable()||import.meta.env?.VITE_HOWMUCH_NO_AR!=='1';
+function skinPref(){try{return arAllowed()&&localStorage.getItem('howmuch-skin')==='ar'?'ar':'frame'}catch{return 'frame'}}
 function fontPref(){try{const f=localStorage.getItem('howmuch-font');return f==='s'||f==='l'?f:'m'}catch{return 'm'}}
 function glassesPref(){try{if(/[?&](glasses=1|mode=glasses)\b/i.test(location.search))return true;return localStorage.getItem('howmuch-glasses')==='1'}catch{return false}}
 function note(event){recordAnonymousEvent(event);try{
@@ -179,7 +184,7 @@ function App(){
  const setFontSize=next=>{if(!['s','m','l'].includes(next))return;try{localStorage.setItem('howmuch-font',next)}catch{}setFontSizeState(next)};
  // AR mode (Beta): price tags are pinned to where the products are in the room by default (motion sensors keep them in place when
  // you turn away and back). Turning AR on is a tap, so iOS can be asked for motion access right here.
- const setSkin=next=>{if(next!=='frame'&&next!=='ar')return;if(next==='ar')track('feature_used',{feature:'ar_mode'});try{localStorage.setItem('howmuch-skin',next)}catch{}setSkinState(next);if(next==='ar'&&gyroSupported())void requestGyro().then(ok=>{if(ok)setGyro(true)})};
+ const setSkin=next=>{if(next!=='frame'&&next!=='ar')return;if(next==='ar'&&!arAllowed())return;if(next==='ar')track('feature_used',{feature:'ar_mode'});try{localStorage.setItem('howmuch-skin',next)}catch{}setSkinState(next);if(next==='ar'&&gyroSupported())void requestGyro().then(ok=>{if(ok)setGyro(true)})};
  const setGlasses=next=>{const on=Boolean(next);if(on)track('feature_used',{feature:'glasses_mode'});try{localStorage.setItem('howmuch-glasses',on?'1':'0')}catch{}setGlassesState(on);if(on)setSkin('frame');else stopSpeaking()};
  const glassesRef=useRef(glasses);glassesRef.current=glasses;
  const speechUnlocked=useRef(false);
@@ -205,7 +210,7 @@ function App(){
  const [pickedHistory,setPickedHistory]=useState([]);
  const [observedMemory,setObservedMemory]=useState([]),[currentAisle,setCurrentAisle]=useState('');
  const observedMemoryRef=useRef([]);observedMemoryRef.current=observedMemory;
- const [lockPct,setLockPct]=useState(0),[snapAnim,setSnapAnim]=useState(null);
+ const [lockPct,setLockPct]=useState(0),[snapAnim,setSnapAnim]=useState(null),snapIdRef=useRef(0);
  const [voiceListening,setVoiceListening]=useState(false),[voiceText,setVoiceText]=useState(''),[voiceLevel,setVoiceLevel]=useState(0);
  const [pickPos,setPickPos]=useState(null);
  const decideController=useRef(null),pickStop=useRef(null),pickSegController=useRef(null),lastCaptureRef=useRef(null),voiceRef=useRef(null),snapTimers=useRef([]),decisionOpenRef=useRef(false),listeningRef=useRef(false),modalOpenRef=useRef(false),skinRef=useRef(skin);
@@ -344,7 +349,7 @@ useEffect(()=>{void country.start();try{document.documentElement.classList.add('
  }
  function addToCart(ids,source,byVoice=false){
   const list=ids.map(id=>jobs.current.get(id)).filter(Boolean);let added=0,last='',err='';
-  for(const o of list){const l=cartLine(o,source);if(l.error){err=err||l.error;continue}cart.add(l);added++;last=l.name;track('cart_add',{source})}
+  for(const o of list){const l=cartLine(o,source);if(l.error){err=err||l.error;continue}cart.add(l);added++;last=l.name;track('cart_add',cartAddEvent(l,source))}
   const say=added>1?t('cart.addedN',{n:added}):added?t('cart.added',{name:last}):t(err==='option'?'cart.needOption':err==='seller'?'cart.noSeller':'cart.needItem');
   if(added)haptic('success');else if(err==='option'&&list.length===1){setActiveId(list[0].id);setDetail(list[0].id)}
   setHint(say);
@@ -408,6 +413,24 @@ useEffect(()=>{void country.start();try{document.documentElement.classList.add('
   for(const id of pinnedIds())if(!items.some(o=>String(o.id)===id))unpinNative(id);
  },[items]);
  useLayoutEffect(()=>{const ro=new ResizeObserver(([entry])=>setSize({width:entry.contentRect.width,height:entry.contentRect.height}));ro.observe(stage.current);return()=>ro.disconnect()},[]);
+ // The shelf price tags of a + scan (src/lib/scan-tags.js): read by the phone or by the engine; the one that is this product's
+ // (its text: the packaging filters, the name decides, a tie goes by position) puts its price on the card, "매장 · 온라인".
+ function tagsArrived(o,info){if(!o||jobs.current.get(o.id)!==o)return;o.tagInfo={...o.tagInfo,...info,packaging:info.packaging||o.tagInfo?.packaging||[]};settleTags(o,o.result);}
+ function settleTags(o,r){
+  const info=o.tagInfo;if(!info||!Array.isArray(info.tags))return;
+  const name=r?.identity?.model?[r.identity.brand,r.identity.model].filter(Boolean).join(' '):(r?.candidates?.[0]?.name||''),online=r?comparePrice(r).price:null;
+  let d=decideTag({tags:info.tags,name,printed:[...(o.printedLines||[]),...(info.packaging||[])],box:o.tagCtx?.box||o.selection,online});
+  // before the answer: the engine's own match (it knew Lens's name) for tags it read
+  if(!r&&!d.match.confident&&info.matched>=0&&info.tags[info.matched]){const tag=info.tags[info.matched];d={match:{confident:true,index:info.matched,tag},tag,show:true,reason:''}}
+  if(d.show){o.storeTag=d.tag;o.storePrice=d.tag.price;o.storeCurrency=unitOpts().currency;o.storeFrom='tag';const sz=tagSize(d.tag);if(sz)o.sizeText=sz;o.unitLabel=o.sizeText?unitLabelOf(o.storePrice,o.sizeText):'';
+   if(!o.tagAnimated&&o.tagCtx&&(!o.tagThumb||o.tagThumb.for!==d.tag)){const th=tagThumb(o.tagCtx,d.tag.box);o.tagThumb=th?{...th,for:d.tag,at:Date.now()}:null}}
+  else if(o.storeFrom==='tag'){o.storePrice=null;o.storeTag=null;o.storeFrom='';o.unitLabel='';o.tagThumb=null}
+  o.tagReason=d.reason;sync();
+ }
+ const scanTagSummary=(o,r)=>{const info=o.tagInfo,rt=r?.tags,ctx=o.tagCtx;
+  return {name_ms:o.nameMs??null,first_price_ms:o.firstPriceMs??null,lens_bytes:o.lensInfo?.bytes||0,lens_union:Boolean(o.lensInfo?.union),lens_q:Boolean(o.lensInfo?.q),
+   tag_source:info?.source||rt?.source||(ctx?.active?(ctx.hasOcr?'device':'server'):'none'),tag_count:(info?.tags||rt?.list||[]).length,tag_matched:Boolean(o.storeTag),tag_ms:info?.ms??rt?.ms??null,
+   store_price_shown:o.storeFrom==='tag'&&Number(o.storePrice)>0,name_corrected_by_tag:Boolean(rt?.nameCorrected||r?.lens?.tag_corrected)}};
  const research=async(o,source,labelDataUrl,modelHint)=>{
    const live=()=>jobs.current.get(o.id)===o&&alive.current;
    const start=performance.now(); o.phase='identifying'; o.error=null; o.result=null; o.plainResult=null; o.reused=null; o.refreshing=false; o.reusedMs=null; o.home=null; o.activity=[]; o.sellers=null; o.sellersFor=null; o.sellersLoading=false;
@@ -422,14 +445,15 @@ useEffect(()=>{void country.start();try{document.documentElement.classList.add('
      // the research runs again; the new answer replaces it (the card updates when it differs).
      if(e.phase==='reused'){if(o.result||!e.result)return;const r=e.result;o.result=r;o.reused={at:Date.now()-1000*(r.reuse?.ageSec||0)};o.refreshing=true;o.reusedMs=Math.round(performance.now()-start);o.preliminary=null;o.phase=r.status||'complete';
       if(r.identity?.model)o.candidate={name:[r.identity.brand,r.identity.model].filter(Boolean).join(' '),confidence:r.identity.confidence||.9};else if(r.candidates?.[0]?.name)o.candidate={name:r.candidates[0].name,confidence:r.candidates[0].confidence||.7};sync()}
-     else if(o.refreshing){if(e.phase==='progress'){o.activity=Array.isArray(e.activity)?e.activity.slice(-8):[...(o.activity||[]),e.step].filter(Boolean).slice(-8);sync()}}   // the reused answer stays on screen while it is refreshed
-     else if(e.phase==='researching'){o.phase='loading';o.candidate=e.candidate||o.candidate;sync()}
-     else if(e.phase==='preliminary'){o.preliminary={price:e.price,count:e.count,currency:e.currency||unitOpts().currency};sync()}
+     else if(o.refreshing){if(e.phase==='tags'&&Array.isArray(e.tags)){tagsArrived(o,{source:e.source==='device'?'device':'server',tags:e.tags,ms:e.ms,matched:e.matched});return}if(e.phase==='progress'){o.activity=Array.isArray(e.activity)?e.activity.slice(-8):[...(o.activity||[]),e.step].filter(Boolean).slice(-8);sync()}}   // the reused answer stays on screen while it is refreshed
+     else if(e.phase==='researching'){o.phase='loading';o.candidate=e.candidate||o.candidate;if(e.candidate&&o.nameMs==null)o.nameMs=Math.round(performance.now()-(o.capturedAt||start));sync()}
+     else if(e.phase==='preliminary'){o.preliminary={price:e.price,count:e.count,currency:e.currency||unitOpts().currency};if(o.firstPriceMs==null)o.firstPriceMs=Math.round(performance.now()-(o.capturedAt||start));sync()}
+     else if(e.phase==='tags'){if(Array.isArray(e.tags))tagsArrived(o,{source:e.source==='device'?'device':'server',tags:e.tags,ms:e.ms,matched:e.matched})}   // the shelf tags the engine read in the frame
      else if(e.phase==='progress'){o.activity=Array.isArray(e.activity)?e.activity.slice(-8):[...(o.activity||[]),e.step].filter(Boolean).slice(-8);if(o.phase==='identifying')o.phase='loading';sync()}};
    try{
     // every search: the current country's shops and currency, with the shopper's residence and conversion choice (country.js);
     // a re-search (label, typed model) keeps the pictures but takes today's country context
-    const pics=o.original ? (({region,currency,unitSystem,sites,extraRegions,overseas,residence,residenceCurrency,convert,locale,criteria,printedName,...p})=>p)(o.original) : {imageDataUrl:shrinkCanvas(source,768).toDataURL('image/jpeg',.8),cutoutDataUrl:await shrinkDataUrl(o.selection.cutoutDataUrl||cutout(source,o.selection),512),selection:{x:o.selection.x,y:o.selection.y,width:o.selection.width,height:o.selection.height,polygon:o.selection.polygon}};
+    const pics=o.original ? (({region,currency,unitSystem,sites,extraRegions,overseas,residence,residenceCurrency,convert,locale,criteria,printedName,tags,tagMs,tagFrameDataUrl,lensQ,lensDataUrl,...p})=>p)(o.original) : {imageDataUrl:shrinkCanvas(source,768).toDataURL('image/jpeg',.8),cutoutDataUrl:await shrinkDataUrl(o.selection.cutoutDataUrl||cutout(source,o.selection),512),selection:{x:o.selection.x,y:o.selection.y,width:o.selection.width,height:o.selection.height,polygon:o.selection.polygon}};
     await country.beforeSearch();   // first scan with only the time zone: at most ~1.5 s for coarse GPS (data-only eSIMs keep the home time zone)
     if(!live())return;
     // no online shop search in this country: "tag reading + conversion" — the card asks for the price tag instead
@@ -438,7 +462,7 @@ useEffect(()=>{void country.start();try{document.documentElement.classList.add('
     if(needKeys()){o.original=pics.imageDataUrl?{...pics,locale:locale()}:o.original;o.phase='needKeys';o.byokCode='byok_required';o.activity=[];sync();track('research_failed',{reason:'byok_required',latency_ms:0});return}
     // the free trial (no keys of their own): its limit screen instead of a doomed request; Turnstile once before the first scan
     await experimentReady();if(!live())return;
-    if(trialMode()){const k=blockedKind();if(k){o.original=pics.imageDataUrl?{...pics,locale:locale()}:o.original;o.phase='needKeys';o.byokCode='experiment_limit';o.activity=[];sync();track('research_failed',{reason:'experiment_limit',latency_ms:0});showLimit(k);return}
+    if(trialMode()){const k=blockedKind();if(k){o.original=pics.imageDataUrl?{...pics,locale:locale()}:o.original;o.phase='needKeys';o.byokCode='experiment_limit';o.limitKind=k;o.activity=[];sync();track('research_failed',{reason:'experiment_limit',latency_ms:0});showLimit(k);return}
      if(!await ensureVerified()){if(live()){o.phase='error';o.error=t('exp.verifyFail');sync()}return}if(!live())return}
     if(!country.state().supported){o.original=pics.imageDataUrl?{...pics,locale:locale()}:o.original;o.lastRequest=o.original;o.phase='tagOnly';o.activity=[];sync();return}
     const request={...pics,locale:locale(),...unitBody(),...(needsResearch(o.criteria)?{criteria:cleanCriteria(o.criteria)}:{})};   // a card's criteria that need facts go with a re-search (#94)
@@ -460,6 +484,12 @@ useEffect(()=>{void country.start();try{document.documentElement.classList.add('
     if(!modelHint&&o.printedLines?.length&&!request.printedLines)request.printedLines=o.printedLines;
     if(!modelHint&&!labelDataUrl&&!labelText&&o.printedName)request.printedName=o.printedName;   // a name the shopper typed (or a label scan's own read) replaces what was read
     if(labelDataUrl)o.autoLabel=null;   // a label scan's own picture replaces the automatic close-up
+    // Shelf price tags (src/lib/scan-tags.js), first search only: the phone's tags when it has read them by now (never waited for),
+    // else the downscaled frame for the engine's one tag-reading call; the small Lens picture (product + tag when the packaging
+    // already names the tag) and Lens's text query.
+    const tc=!o.original&&!modelHint&&!labelDataUrl&&!labelText?o.tagCtx:null;
+    if(tc){const rf=requestFields(tc,{printed:o.printedLines||[]});Object.assign(request,rf.fields);o.lensInfo={bytes:rf.lensBytes,union:rf.lensUnion,q:Boolean(rf.lensQ)};
+     if(o.storeFrom==='label'){o.storePrice=null;o.storeFrom='';o.unitLabel=''}}   // a guess of "the tag below" gives way to the matched tag
     const autoLabel=!labelDataUrl&&!modelHint&&!labelText&&o.autoLabel?o.autoLabel:null;   // only for the first search (and its retry), never with a typed name or a read label name
     sent=request;if(!o.lastRequest)o.lastRequest=request;   // a criteria search or home comparison asked while this runs (a reused answer on screen) has the pictures
     const r=await new HttpResearchProvider(providerConfig().researchEndpoint,providerConfig().jobsEndpoint).research({...request,...((labelDataUrl||autoLabel)&&{labelDataUrl:labelDataUrl||autoLabel}),...(modelHint&&{modelHint}),...(labelText&&{labelText}),...(imageSearchOn()&&{imageSearch:true,...(googleKey()&&{googleKey:googleKey()})})},o.controller.signal,onPhase);
@@ -467,17 +497,25 @@ useEffect(()=>{void country.start();try{document.documentElement.classList.add('
     if(!live())return;
     const candidate=r.candidates?.[0];
     if(!(candidate&&person(candidate))&&!['no_result','error','research_unavailable'].includes(r.status))void scanCompleted({name:r.identity?.model?[r.identity.brand,r.identity.model].filter(Boolean).join(' '):candidate?.name||'',category:r.identity?.category||candidate?.category||''});   // the experiment's scan_completed (hashed product_key)
-    track('research_completed',{...researchSummary(r),...(o.reusedMs!=null&&{reused_ms:o.reusedMs}),reused_final:Boolean(r.reuse),product:r.identity?.model?[r.identity.brand,r.identity.model].filter(Boolean).join(' '):candidate?.name||'',product_key:o.key||'',label_text:Boolean(labelText),latency_ms:Math.round(performance.now()-start),current_region:request.region||'',residence_region:request.residence||'',converted:Boolean(request.convert),criteria:criteriaKeys(request.criteria)});
+    if(o.firstPriceMs==null&&comparePrice(r).price)o.firstPriceMs=Math.round(performance.now()-(o.capturedAt||start));
+    if(r.tags?.list&&!o.tagInfo)o.tagInfo={source:r.tags.source,tags:r.tags.list,ms:r.tags.ms,matched:r.tags.matched};   // tags read by the engine after the last phase
+    settleTags(o,r);o.tagCtx?.release?.();   // the result's name decides which tag is this product's; its online price bounds the tag's (0.3×–3×)
+    track('research_completed',{...researchSummary(r),...scanTagSummary(o,r),...(o.reusedMs!=null&&{reused_ms:o.reusedMs}),reused_final:Boolean(r.reuse),product:r.identity?.model?[r.identity.brand,r.identity.model].filter(Boolean).join(' '):candidate?.name||'',product_key:o.key||'',label_text:Boolean(labelText),latency_ms:Math.round(performance.now()-start),current_region:request.region||'',residence_region:request.residence||'',converted:Boolean(request.convert),criteria:criteriaKeys(request.criteria)});
     if(candidate&&person(candidate)){o.phase='person';o.result=null;o.coins=funRef.current?mint():null}
     else{o.result=r;o.refreshing=false;o.reused=r.reuse?{at:Date.now()-1000*r.reuse.ageSec}:null;o.optionPick=null;o.optionSeen='';o.phase=r.status||'complete';if(r.identity?.model)o.candidate={name:[r.identity.brand,r.identity.model].filter(Boolean).join(' '),confidence:r.identity.confidence||.9};else if(candidate?.name)o.candidate={name:candidate.name,confidence:candidate.confidence||.7};const twin=twinOf(o);if(twin){mergeInto(o,twin);return}}
-    note({mode:'unified',outcome:o.phase==='complete'||o.phase==='completed'?'success':o.phase,sourceCount:r.offers.length,latencyMs:Math.round(performance.now()-start)});sync();
+    o.busyTries=0;note({mode:'unified',outcome:o.phase==='complete'||o.phase==='completed'?'success':o.phase,sourceCount:r.offers.length,latencyMs:Math.round(performance.now()-start)});sync();
     if(glassesRef.current&&o.phase!=='person'){const pr=summarizeCard(r).price;if(pr)speakText(`${nameOf(o)}, ${pr}`,locale())}
     if(o.phase!=='person'&&needsResearch(o.criteria)&&!request.criteria)void searchWithCriteria(o);   // criteria asked during a reuse refresh: searched on the fresh answer
     if(o.phase!=='person'&&detailOpenRef.current===o.id)void findSellers(o);   // sellers only for a product whose detail is open (owner, 2026-12-09: the automatic list was ~70 % of the inference cost)
-   }catch(e){if(live()&&o.refreshing&&o.result){o.refreshing=false;o.phase=o.result.status||'complete';o.lastRequest=sent||o.lastRequest;o.autoLabel=null;sync();if(!o.controller.signal.aborted&&detailOpenRef.current===o.id)void findSellers(o);return}   // the refresh failed: the reused answer (with its age) stays
+   }catch(e){if(live()&&o.refreshing&&o.result)settleTags(o,o.result);o.tagCtx?.release?.();if(live()&&o.refreshing&&o.result){o.refreshing=false;o.phase=o.result.status||'complete';o.lastRequest=sent||o.lastRequest;o.autoLabel=null;sync();if(!o.controller.signal.aborted&&detailOpenRef.current===o.id)void findSellers(o);return}   // the refresh failed: the reused answer (with its age) stays
     const lim=limitOf(e);   // the free trial's limit: its screen (never an error), the card waits for keys like "connect your keys"
-    if(live()&&lim){track('research_failed',{reason:'experiment_limit',latency_ms:Math.round(performance.now()-start)});o.phase='needKeys';o.byokCode='experiment_limit';if(!o.original&&sent?.imageDataUrl)o.original=sent;sync();showLimit(lim.kind,lim.resetAt);return}
+    if(live()&&lim){track('research_failed',{reason:'experiment_limit',latency_ms:Math.round(performance.now()-start)});o.phase='needKeys';o.byokCode='experiment_limit';o.limitKind=lim.kind;if(!o.original&&sent?.imageDataUrl)o.original=sent;sync();showLimit(lim.kind,lim.resetAt);return}
     if(live()&&e?.code==='experiment_verify'){if(!o.verifyRetried){o.verifyRetried=true;if(await ensureVerified({force:true})){if(live())void research(o,source,labelDataUrl,modelHint);return}}if(live()){o.phase='error';o.error=t('exp.verifyFail');sync()}return}
+    // The server is full right now (too many searches at once): the card says "waiting" and tries again by itself, a little later
+    // each time (about 2 minutes in all) — never a failed search. Nothing was counted for a refused try.
+    if(live()&&e?.busy){const n=o.busyTries=(o.busyTries||0)+1;
+     if(n<=8){o.phase='identifying';o.waiting=true;o.error=null;sync();setTimeout(()=>{if(!live()||!o.waiting)return;o.waiting=false;void research(o,source,labelDataUrl,modelHint)},Math.min(20000,1500*n));return}
+     track('research_failed',{reason:'busy',latency_ms:Math.round(performance.now()-start)});o.waiting=false;o.busyTries=0;o.phase='error';o.error=t('busy.research');sync();return}
     const bc=byokCodeOfError(e);   // keys missing or refused: "connect your keys" (not a failed search)
     if(live()&&bc){noteByokError(bc);track('research_failed',{reason:bc,latency_ms:Math.round(performance.now()-start)});o.phase='needKeys';o.byokCode=bc;if(!o.original&&sent?.imageDataUrl)o.original=sent;sync();return}
     if(live()){track('research_failed',{reason:String(e.message||'').slice(0,160),latency_ms:Math.round(performance.now()-start)});o.phase='error';o.error=e.message;sync()}}
@@ -1033,15 +1071,36 @@ if(!o?.original||!hint)return;o.candidate={name:hint,confidence:1};sync();void r
    } catch { return thumb; }
   })();
   const screenBox = v.current?.videoWidth ? toScreen({ ...box, polygon: poly }, size, v.current) : box;
-  const cx = (screenBox.x + screenBox.width / 2) * size.width, cy = (screenBox.y + screenBox.height / 2) * size.height;
-  const flyDx = Math.round(52 - cx), flyDy = Math.round((size.height - 122) - cy);
+  const flyTo = b => { const cx = (b.x + b.width / 2) * size.width, cy = (b.y + b.height / 2) * size.height; return { dx: Math.round(52 - cx), dy: Math.round((size.height - 122) - cy) }; };
+  const { dx: flyDx, dy: flyDy } = flyTo(screenBox);
   snapTimers.current.forEach(clearTimeout);
-  const snapId = Date.now();
+  const snapId = Date.now(), animAt = performance.now(); snapIdRef.current = snapId;
   setSnapAnim({ id: snapId, box: screenBox, img: thumb, phase: 'scan', dx: flyDx, dy: flyDy });
   snapTimers.current = [
    setTimeout(() => setSnapAnim(cur => cur?.id === snapId ? { ...cur, phase: 'fly' } : cur), 420),
    setTimeout(() => setSnapAnim(cur => cur?.id === snapId ? null : cur), 900),
   ];
+  // The shelf price tags around it (src/lib/scan-tags.js): the phone reads the whole frame now (iPhone app); a tag it matches to the
+  // packaging in time joins the animation (amber outline ~120 ms after the box, a thin line, both become one rounded box that
+  // flies to the card; ≤ 600 ms in all). Later, or read by the server (web), it shows on the card's thumbnail instead.
+  const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let job = null;
+  const tagCtx = startTagRead({ source, box, ocr: ocrAvailable(), readFrame, onDevice: d => {
+   if (!job) return;
+   const el = performance.now() - animAt, m = !reduced && el <= 250 && d.tags.length ? matchTag(d.tags, { printed: d.packaging, productBox: box }) : null;
+   if (m?.confident && v.current?.videoWidth && snapIdRef.current === snapId) {   // a newer scan's animation is never touched
+    const tagScreen = toScreen({ ...m.tag.box, polygon: boxToPoly(m.tag.box) }, size, v.current), uni = unionBox(screenBox, tagScreen), fly = flyTo(uni);
+    const tagT = Math.max(120, el), mergeT = tagT + 130, flyT = Math.min(480, Math.max(400, mergeT + 110)), at = x => Math.max(0, x - (performance.now() - animAt));
+    snapTimers.current.forEach(clearTimeout); job.tagAnimated = true;
+    snapTimers.current = [
+     setTimeout(() => setSnapAnim(cur => cur?.id === snapId ? { ...cur, phase: 'tag', tag: tagScreen, quick: true } : cur), at(tagT)),
+     setTimeout(() => setSnapAnim(cur => cur?.id === snapId ? { ...cur, phase: 'merge', box: uni, dx: fly.dx, dy: fly.dy } : cur), at(mergeT)),
+     setTimeout(() => setSnapAnim(cur => cur?.id === snapId ? { ...cur, phase: 'fly merged' } : cur), at(flyT)),
+     setTimeout(() => setSnapAnim(cur => cur?.id === snapId ? null : cur), at(600)),
+    ];
+   }
+   tagsArrived(job, { source: 'device', tags: d.tags, ms: d.ms, packaging: d.packaging });
+  } });
   // The product plus what is around it — its shelf price tag usually sits just below — so the label read sees both.
   const tagCrop = (() => {
    try {
@@ -1054,7 +1113,8 @@ if(!o?.original||!hint)return;o.candidate={name:hint,confidence:1};sync();void r
    } catch { return fullCrop; }
   })();
   const sel = { ...box, polygon: poly, cutoutDataUrl: fullCrop };
-  const o = { id: ++sequence.current, manual: true, controller: new AbortController(), selection: sel, position: null, phase: 'identifying', thumbColor: color, aisle: currentAisle, look: lookOf(source, box), auto: !manual };
+  const o = { id: ++sequence.current, manual: true, controller: new AbortController(), selection: sel, position: null, phase: 'identifying', thumbColor: color, aisle: currentAisle, look: lookOf(source, box), auto: !manual, tagCtx, capturedAt: animAt };
+  job = o;
   // Same product again? A card that looks alike holds the research until the name is read (no money spent on a duplicate).
   const lookAlike = [...jobs.current.values()].find(x => x !== o && x.look && lookSim(x.look, o.look) >= LOOK_ALIKE && !['error', 'person'].includes(x.phase));
   jobs.current.set(o.id, o);
@@ -1077,9 +1137,12 @@ if(!o?.original||!hint)return;o.candidate={name:hint,confidence:1};sync();void r
    if (twin) { mergeInto(o, twin, d); return; }
    if (lookAlike && !o.researching) { o.researching = true; void research(o, source); }   // a different product after all: research now
    if (!d?.hasLabel) return;
-   if (d.storePrice) { o.storePrice = d.storePrice; o.storeCurrency = unitOpts().currency; }   // the tag's money: the country it was read in
+   // The store price of a + scan comes from the shelf tag matched by its text (src/lib/price-tag.js), never from a guess of
+   // "the tag below": this read's price counts only when no tag reading runs for the scan (e.g. a country without shop search).
+   const tagRun = o.tagCtx?.active;
+   if (d.storePrice && !tagRun && o.storeFrom !== 'tag') { o.storePrice = d.storePrice; o.storeCurrency = unitOpts().currency; o.storeFrom = 'label'; }   // the tag's money: the country it was read in
    if (d.sizeText) o.sizeText = d.sizeText;
-   if (d.storePrice && d.sizeText) o.unitLabel = unitLabelOf(d.storePrice, d.sizeText);
+   if (o.storePrice && o.sizeText) o.unitLabel = unitLabelOf(o.storePrice, o.sizeText);
    if (d.origin) o.originCountry = d.origin;
    if (d.grade) o.grade = d.grade;
    if (d.ingredients) { o.ingredients = d.ingredients; o.ingredientsCut = Boolean(d.ingredientsCut); }
@@ -1174,6 +1237,7 @@ if(!o?.original||!hint)return;o.candidate={name:hint,confidence:1};sync();void r
   const buf=document.createElement('canvas');buf.width=64;buf.height=48;const oldBuf=document.createElement('canvas');oldBuf.width=16;oldBuf.height=12;   // motion: area-averaged 16×12 (oldBuf: the former direct 16×12, for shelf_diag only)
   const sharpCv=document.createElement('canvas');sharpCv.width=96;sharpCv.height=72;const sceneCv=document.createElement('canvas');sceneCv.width=24;sceneCv.height=18;
   let ended=false,prev=null,still=0,peak=0,inFlight=0,seq=0;const sent=[];
+  shelfSessionRef.current.startedAt=performance.now();shelfSessionRef.current.firstTagAt=null;   // shelf_session_first_tag_ms: from entering shelf mode to the first priced tag
   const dist=(a,b)=>{let d=0;for(let i=0;i<a.length;i++)d+=Math.abs(a[i]-b[i]);return d/a.length};
   // focus measure: variance of the Laplacian on the middle of the view (blurred frames score low)
   const sharpness=()=>{try{const vid=v.current,ctx=sharpCv.getContext('2d',{willReadFrequently:true}),W=96,H=72;ctx.drawImage(vid,vid.videoWidth*.25,vid.videoHeight*.25,vid.videoWidth*.5,vid.videoHeight*.5,0,0,W,H);
@@ -1185,7 +1249,7 @@ if(!o?.original||!hint)return;o.candidate={name:hint,confidence:1};sync();void r
    else if(hasItems&&aisle&&s.aisle&&!same(aisle,s.aisle)){if(s.pending&&same(aisle,s.pending))startSession(aisle);else s.pending=aisle}
    else{s.pending='';if(aisle&&!s.aisle)s.aisle=aisle}
    if(hasItems)s.lastAt=now;setShelfAisle(s.aisle)};
-  const startSession=aisle=>{shelfSessionRef.current={aisle,pending:'',lastAt:Date.now()};sent.length=0;shelfSeenRef.current.clear();setShelfItems([]);setShelfSel([])};
+  const startSession=aisle=>{shelfSessionRef.current={aisle,pending:'',lastAt:Date.now(),startedAt:shelfSessionRef.current.startedAt,firstTagAt:shelfSessionRef.current.firstTagAt};sent.length=0;shelfSeenRef.current.clear();setShelfItems([]);setShelfSel([])};
   let ocrChain=Promise.resolve();const ocrOne=cv=>(ocrChain=ocrChain.then(()=>readLines(cv),()=>readLines(cv)));   // one picture at a time, also across two keyframes in flight
   const forget=scene=>{const i=sent.indexOf(scene);if(i>=0)sent.splice(i,1)};   // a read that failed is tried again (not "already read")
   const readKeyframe=async(key,scene)=>{
@@ -1199,7 +1263,7 @@ if(!o?.original||!hint)return;o.candidate={name:hint,confidence:1};sync();void r
      stage='ocr';const reads=[];for(const tl of tiles){if(ended)break;reads.push(ocrAvailable()?await ocrOne(tl.canvas):null)}
      if(ended){shelfDiag().reads_dropped++;return}
      if(ocrAvailable())shelfDiag().ocr_null+=reads.filter(x=>!x).length;
-     const keysOf=rd=>rd?[...rd.lines.filter(l=>/\d[\d,.]{2,}\s*(원|₩|円|元|\$)|[₩$¥]\s*\d/.test(l.t)).map(l=>normKey(l.t)),...rd.barcodes.map(b=>'bc'+b.code)]:[];
+     const keysOf=rd=>rd?[...rd.lines.filter(l=>hasPrice(l.t)||/\d[\d,.]{2,}\s*(円|元)/.test(l.t)).map(l=>normKey(l.t)),...rd.barcodes.map(b=>'bc'+b.code)]:[];   // the tag reader's price rule (src/lib/price-tag.js)
      stage='fetch';
      const parts=await Promise.all(tiles.map((tl,i)=>{const keys=keysOf(reads[i]);if(keys.length&&keys.every(k=>shelfSeenRef.current.has(k))){shelfDiag().tiles_cached++;return null}
       shelfDiag().tiles_sent++;
@@ -1212,7 +1276,9 @@ if(!o?.original||!hint)return;o.candidate={name:hint,confidence:1};sync();void r
      const raw=parts.flatMap((p,i)=>(p?.items||[]).map(it=>({...it,tile:i,box:it.box?{x:tiles[i].x+it.box.x*tiles[i].w,y:tiles[i].y+it.box.y*tiles[i].h,width:it.box.width*tiles[i].w,height:it.box.height*tiles[i].h}:null}))).filter(x=>x.name);
      // The two halves overlap: a product read in both (often named in different scripts, "Cass Fresh" / "카스 프레시") is one row.
      const aisleKeys=new Set(String(d.aisle||'').split(/[·/,&]+/).map(normKey).filter(Boolean).concat(normKey(d.aisle)));   // a row named like the aisle ("주류") is not a product
-     const got=[];track('shelf_read',{items:raw.length,priced:raw.filter(x=>x.storePrice).length,latency_ms:Math.round(performance.now()-readAt),aisle:d.aisle,category:topCategory(raw),subcategory:topSubcategory(raw),store_type:parts.find(p=>p?.store_type)?.store_type||'',...(failed?{tiles_failed:failed}:{})});if(failed&&!parts.some(Boolean)){shelfDiag().reads_failed++;forget(scene)}else shelfDiag().reads_ok++;for(const it of raw){if(aisleKeys.has(normKey(it.name)))continue;const j=got.findIndex(g=>g.tile!==it.tile&&shelfSame(g.box,it.box));if(j<0)got.push(it);else if(!got[j].storePrice&&it.storePrice)got[j]={...it};}
+     const firstTag=parts.map(p=>p?.timing?.first_tag_ms).filter(Number.isFinite),allTags=Math.round(performance.now()-readAt);
+     if(raw.some(x=>x.storePrice)&&shelfSessionRef.current.firstTagAt==null)shelfSessionRef.current.firstTagAt=Math.round(performance.now()-(shelfSessionRef.current.startedAt??readAt));
+     const got=[];track('shelf_read',{items:raw.length,priced:raw.filter(x=>x.storePrice).length,latency_ms:allTags,shelf_first_tag_ms:firstTag.length?Math.min(...firstTag):null,shelf_all_tags_ms:allTags,shelf_session_first_tag_ms:shelfSessionRef.current.firstTagAt??null,shelf_streamed:parts.some(p=>p?.timing?.streamed===true),aisle:d.aisle,category:topCategory(raw),subcategory:topSubcategory(raw),store_type:parts.find(p=>p?.store_type)?.store_type||'',...(failed?{tiles_failed:failed}:{})});if(failed&&!parts.some(Boolean)){shelfDiag().reads_failed++;forget(scene)}else shelfDiag().reads_ok++;for(const it of raw){if(aisleKeys.has(normKey(it.name)))continue;const j=got.findIndex(g=>g.tile!==it.tile&&shelfSame(g.box,it.box));if(j<0)got.push(it);else if(!got[j].storePrice&&it.storePrice)got[j]={...it};}
      if(got.length){
       const ts=Date.now();
       // the same barcode or the same name is one product
@@ -1394,6 +1460,8 @@ if(!o?.original||!hint)return;o.candidate={name:hint,confidence:1};sync();void r
 
  // decision_shown category: the most common category of the products the answer is about (research cards, shelf / memory rows)
  const decisionCategory=res=>{const ids=res?.mode==='pick'?[res.pick?.id]:res?.mode==='compare'?(res.compare?.items||[]).map(x=>x?.id):[];const pool=[...historyRef.current,...observedMemoryRef.current,...shelfItemsRef.current];return topCategory(ids.map(id=>pool.find(e=>String(e.id)===String(id))).filter(Boolean).map(e=>({category:e.job?.result?.identity?.category||e.category})))};
+ // A question that got no answer: a sheet says so and offers "ask again" (never a raw error code). A busy server is tried once more first.
+ const [askFail,setAskFail]=useState(null),askBusyRetry=useRef(0);
  async function askDecision(question,compareIds=null,extra=null,byVoice=false){
   const qStr=String(question||'').trim(),isRules=Boolean(parseRulesCommand(qStr,{currency:unitOpts().currency})),qCrit=!compareIds&&!extra&&!isRules?extractCriteria(qStr):[];   // a rules command's words (health) are never read as criteria
   if(qStr&&!compareIds&&!extra)analytics.question(qStr,{criteria:criteriaKeys(qCrit),category:activeItem?.result?.identity?.category||'',byVoice,compareOpen:decision?.mode==='compare',shelf:scanModeRef.current==='shelf',site:Boolean(parseSiteCommand(qStr,defaultSites())),units:Boolean(parsePreferredUnit(qStr)),rules:Boolean(parseRulesCommand(qStr,{currency:unitOpts().currency}))});
@@ -1529,12 +1597,13 @@ if(!o?.original||!hint)return;o.candidate={name:hint,confidence:1};sync();void r
    if(res.mode==='pick'&&res.pick?.box&&!shelfMode)bindPickHighlight(res.pick.box,source);
    else if(res.mode==='compare'&&res.pick?.box)bindPickHighlight(res.pick.box,source);
    else bindPickHighlight(null,null);
-   recordPick(res,source);
+   recordPick(res,source);askBusyRetry.current=0;
   }catch(e){
    const lim=limitOf(e);if(!ac.signal.aborted&&alive.current&&lim){setDecideBusy(false);showLimit(lim.kind,lim.resetAt,'decide');return}   // the free trial's limit: its screen
    const bc=byokCodeOfError(e);   // keys missing / refused: say so and open Settings → My API keys
    if(!ac.signal.aborted&&alive.current&&bc){noteByokError(bc);setDecideBusy(false);setHint(t(bc==='byok_invalid'?'keys.need.invalid':bc==='byok_quota'?'keys.need.quota':'keys.need'));openKeys(true);return}
-   if(!ac.signal.aborted&&alive.current){track('error',{where:'decide',message:e.message});setDecideBusy(false);setHint(e.message||t('net.failed'))}
+   if(!ac.signal.aborted&&alive.current&&e?.busy&&askBusyRetry.current<1){askBusyRetry.current++;setTimeout(()=>{if(alive.current&&decideController.current===ac)void askDecision(question,compareIds,extra,byVoice)},2500);return}
+   if(!ac.signal.aborted&&alive.current){track('error',{where:'decide',message:String(e?.code||e?.message||'').slice(0,80)});askBusyRetry.current=0;setDecideBusy(false);setAskFail({busy:Boolean(e?.busy),args:[question,compareIds,extra,byVoice]})}
   }
  }
  const askDecisionRef=useRef(askDecision);askDecisionRef.current=askDecision;
@@ -1741,8 +1810,11 @@ visible.push({o,s});}
      <i className="ch-plus"/>
     </div>
    )}
+   {snapAnim?.tag&&(()=>{const p=snapAnim.box,t=snapAnim.tag,merged=/merge|fly/.test(snapAnim.phase),below=t.y>=p.y+p.height/2;   // the matched shelf tag: amber outline + a thin line to the product, then one box
+    return <><svg className={'snap-link'+(merged?' gone':'')} viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><line x1={p.x+p.width/2} y1={below?p.y+p.height:p.y} x2={t.x+t.width/2} y2={below?t.y:t.y+t.height}/></svg>
+     <div className={'snap-tag'+(merged?' gone':'')} style={{left:t.x*100+'%',top:t.y*100+'%',width:t.width*100+'%',height:t.height*100+'%'}} aria-hidden="true"/></>})()}
    {snapAnim&&(
-    <div className={'snap-frame '+snapAnim.phase} style={{left:snapAnim.box.x*100+'%',top:snapAnim.box.y*100+'%',width:snapAnim.box.width*100+'%',height:snapAnim.box.height*100+'%','--fly-dx':(snapAnim.dx||0)+'px','--fly-dy':(snapAnim.dy||260)+'px'}} aria-hidden="true">
+    <div className={'snap-frame '+snapAnim.phase+(snapAnim.quick?' quick':'')} style={{left:snapAnim.box.x*100+'%',top:snapAnim.box.y*100+'%',width:snapAnim.box.width*100+'%',height:snapAnim.box.height*100+'%','--fly-dx':(snapAnim.dx||0)+'px','--fly-dy':(snapAnim.dy||260)+'px'}} aria-hidden="true">
      {snapAnim.img&&<img className="snap-img" src={snapAnim.img} alt=""/>}
      <div className="snap-grid"/><div className="snap-beam"/><div className="snap-flash"/>
      <i className="corner tl"/><i className="corner tr"/><i className="corner bl"/><i className="corner br"/>
@@ -1816,6 +1888,10 @@ visible.push({o,s});}
   <KeysHost/>
   <EngineNotice/>
   <ExperimentHost/>
+  {askFail&&<Sheet label={t('ask.fail.title')} onClose={()=>setAskFail(null)}><div className="exp-sheet ask-fail" role="alertdialog">
+   <h2>{t('ask.fail.title')}</h2><p>{askFail.busy?t('ask.fail.busy'):t('ask.fail.line')}</p>
+   <button className="primary big" onClick={()=>{const a=askFail.args;setAskFail(null);void askDecision(...a)}}>{t('ask.retry')}</button>
+   <button className="exp-close" onClick={()=>setAskFail(null)}>{t('ask.close')}</button></div></Sheet>}
   {countryOpen&&<CountrySheet kind={countryOpen.kind} via={countryOpen.via} close={()=>{const back=countryOpen.back;setCountryOpen(null);if(back)setSettings(true)}}/>}
   {!onboarding&&!demoOn&&cs.picker&&<CountrySheet blocking/>}
   {settings&&<SettingsSheet close={()=>setSettings(false)} fun={fun} setFun={enableFun} fontSize={fontSize} setFontSize={setFontSize} skin={skin} setSkin={setSkin} glasses={glasses} setGlasses={setGlasses} onOpenSites={()=>{setSettings(false);setSitesOpen(true)}} onOpenRules={()=>{setSettings(false);setRulesOpen(true)}} onOpenCountry={kind=>{setSettings(false);setCountryOpen({kind,back:true})}} memShare={memShare} setMemShare={setMemShare} memShareStatus={memShareStatus} pair={()=>{setSettings(false);setPair(true)}}/>}

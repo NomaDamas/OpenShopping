@@ -6,9 +6,9 @@ export async function readResearch(response, onPhase) {
   const consume=line=>{
     if (!line.trim()) return;
     const event=JSON.parse(line);
-    if (event.error) throw /^byok_(required|invalid|quota)$/.test(event.error) ? Object.assign(Error(event.error),{code:event.error}) : Error('가격 조사에 실패했습니다: '+String(event.error).slice(0,100));
+    if (event.error) throw /^byok_(required|invalid|quota)$/.test(event.error) ? Object.assign(Error(event.error),{code:event.error}) : /^(busy|experiment_busy|rate_limited|job_capacity)$/.test(event.error) ? Object.assign(Error('busy'),{busy:true,code:'busy'}) : Error('가격 조사에 실패했습니다: '+String(event.error).slice(0,100));
     if (event.result && event.phase===undefined) result=event.result;   // a phase may carry an answer too (reused): never the final one
-    if (event.phase==='researching' || event.phase==='identifying' || event.phase==='progress' || event.phase==='preliminary' || (event.phase==='reused' && event.result)) onPhase?.(event);   // reused: the same product's recent verified answer, shown while it is refreshed
+    if (event.phase==='researching' || event.phase==='identifying' || event.phase==='progress' || event.phase==='preliminary' || event.phase==='tags' || (event.phase==='reused' && event.result)) onPhase?.(event);   // tags: the shelf tags the engine read in the frame   // reused: the same product's recent verified answer, shown while it is refreshed
   };
   try {
     while(true){const next=await reader.read();if(next.done)break;

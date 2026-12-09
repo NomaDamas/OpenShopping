@@ -158,7 +158,9 @@ export function boxSegment(input) {
  *  uploads the photo to SerpApi instead); LENS_PUBLIC_BASE turns the in-memory host on. */
 /** experiment: the demand experiment's gate (server/experiment.mjs; off unless HOWMUCH_EXPERIMENT=on); waitlist: its store. */
 export function gateway({phoneOrigin, publicHost, research=researchAgent, decide=decideAgent, observe=observeAgent, sellers=sellersAgent, agentOrigin='http://127.0.0.1:8791', auth=createAuth(), lensImageHost=noLensImageHost, experiment=createExperiment(), waitlist=createWaitlist()}={}) {
-  const pairing=pairingStore(Date.now,{file:process.env.HOWMUCH_PAIRING_FILE||resolve('.howmuch','pairing.json')}), jobs=jobStore(), star=githubStar(), gh=ghLocal(), budget=new Map(), observeMon=createObserveMonitor(); let active=0;
+  const pairing=pairingStore(Date.now,{file:process.env.HOWMUCH_PAIRING_FILE||resolve('.howmuch','pairing.json')}), jobs=jobStore(), star=githubStar(), gh=ghLocal(), budget=new Map(), observeMon=createObserveMonitor(); let active=0,asking=0;
+  // Searches and questions running at once on this server, counted apart so searches never block a question (HOWMUCH_MAX_RESEARCH / _MAX_DECIDE).
+  const cap=(name,d)=>{const n=Number(process.env[name]);return Number.isFinite(n)&&n>0?n:d};
   const tracks=new Map(), exchangeFails=new Map(), segFlight=new Map();
   const locked=ip=>{const v=exchangeFails.get(ip);return !!v&&v.until>Date.now()&&v.n>=8};
   const failed=ip=>{const t=Date.now();for(const [k,v] of exchangeFails)if(v.until<=t)exchangeFails.delete(k);const v=exchangeFails.get(ip)||{n:0,until:t+300000};v.n++;if(v.n>=8)v.until=t+300000;exchangeFails.set(ip,v)};
@@ -172,7 +174,7 @@ export function gateway({phoneOrigin, publicHost, research=researchAgent, decide
     const v=budget.get(owner)||{until:t+60000,n:0}; budget.set(owner,v); return ++v.n<=max;
   }
   async function run(input0, disconnect, onPhase) {
-    if(active>=4) throw Object.assign(Error(),{status:429}); active++;
+    if(active>=cap('HOWMUCH_MAX_RESEARCH',24)) throw Object.assign(Error(),{status:429}); active++;
     let pub=null;
     try {
       // A public URL for Lens only from this server's own host (a client never names one); gone when the research is done.
@@ -183,8 +185,8 @@ export function gateway({phoneOrigin, publicHost, research=researchAgent, decide
     } finally { active--; try{pub?.release()}catch{} }
   }
   async function runDecide(input, disconnect, onPhase) {
-    if(active>=4) throw Object.assign(Error(),{status:429}); active++;
-    try { const limit=AbortSignal.timeout(Math.min(60000,timeout())); return await decide(input,disconnect?AbortSignal.any([limit,disconnect]):limit,onPhase); } finally { active--; }
+    if(asking>=cap('HOWMUCH_MAX_DECIDE',16)) throw Object.assign(Error(),{status:429}); asking++;
+    try { const limit=AbortSignal.timeout(Math.min(60000,timeout())); return await decide(input,disconnect?AbortSignal.any([limit,disconnect]):limit,onPhase); } finally { asking--; }
   }
   const api = (isPhone,isPublic=false) => (req,res) => requestDevice.run({device:deviceOf(req),keys:''}, async () => {
     const disconnect=new AbortController();
@@ -220,14 +222,14 @@ export function gateway({phoneOrigin, publicHost, research=researchAgent, decide
         const known=req.headers.cookie?.match(/(?:^|;\s*)howmuch_visitor=([\w-]{16,40})/)?.[1], vid=known||randomUUID();
         if(!known)res.setHeader('set-cookie','howmuch_visitor='+vid+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=2592000');
         owner='v-'+vid; const addr=String(req.headers['cf-connecting-ip']||req.socket.remoteAddress);
-        if(req.method==='POST'&&['/api/research','/api/jobs','/api/decide','/api/observe','/api/sellers','/api/byok/check','/api/waitlist','/api/experiment/verify'].includes(route)&&!rate('ip-'+addr)) return json(res,429,{error:'rate_limited'},{'retry-after':'60'});
+        if(req.method==='POST'&&['/api/research','/api/jobs','/api/decide','/api/observe','/api/sellers','/api/byok/check','/api/waitlist','/api/experiment/verify'].includes(route)&&!rate('ip-'+addr,cap('HOWMUCH_RATE_PER_MIN',60))) return json(res,429,{error:'rate_limited'},{'retry-after':'60'});
       }
       const addr=String((isPublic&&req.headers['cf-connecting-ip'])||req.socket.remoteAddress||'');
       // The demand experiment (server/experiment.mjs): the signed device cookie, set on the first request that needs it.
       let expDev=null;const expDevice=()=>{if(!expDev){expDev=experiment.device(req);addCookie(res,expDev.cookie)}return expDev.id};
       if(route==='/api/experiment'&&req.method==='GET'){
         if(!isPublic||!experiment.enabled())return json(res,200,{on:false});
-        return json(res,200,experiment.status(expDevice(),networkKey(addr)));
+        return json(res,200,experiment.status(expDevice(),networkKey(addr),{early:fromStoreApp(req)}));
       }
       if(route==='/api/experiment/stats'&&req.method==='GET'){   // the operator only (HOWMUCH_OPS_TOKEN); never the visitors' ids
         if(!opsTokenOk(req.headers['x-howmuch-ops']))return json(res,404,{error:'not_found'});
@@ -327,9 +329,9 @@ export function gateway({phoneOrigin, publicHost, research=researchAgent, decide
           if(origin!=='https://'+publicHost&&req.headers['sec-fetch-site']!=='same-origin')return json(res,403,{error:'cross_origin'});
           const limited=g=>json(res,429,{error:'experiment_limit',kind:g.kind,resetAt:g.resetAt||null},{...(g.resetAt?{'retry-after':String(Math.max(60,Math.round((Date.parse(g.resetAt)-Date.now())/1000)))}:{})});
           const dev=expDevice(),netKey=networkKey(addr);
-          if(SCAN_ROUTES.has(route)){const g=experiment.take(dev,netKey);if(!g.ok)return g.verify?json(res,403,{error:'experiment_verify'}):limited(g);ticket=g.ticket}
+          if(SCAN_ROUTES.has(route)){const g=experiment.take(dev,netKey,{early:fromStoreApp(req)});if(!g.ok)return g.verify?json(res,403,{error:'experiment_verify'}):limited(g);ticket=g.ticket}
           else if(route==='/api/observe'&&!['label','ingredients','shelf'].includes(input?.mode))return json(res,200,{aisle:'',items:[],observedAt:new Date().toISOString()});   // background memory: never on the server's keys
-          else if(EXTRA_ROUTES.has(route)){const g=experiment.extra(dev,netKey);if(!g.ok)return g.verify?json(res,403,{error:'experiment_verify'}):limited(g);extraDone=g.done}
+          else if(EXTRA_ROUTES.has(route)){const g=experiment.extra(dev,netKey,{early:fromStoreApp(req),read:route==='/api/observe'});if(!g.ok)return g.verify?json(res,403,{error:'experiment_verify'}):limited(g);extraDone=g.done}
         }
         else if(process.env.HOWMUCH_BYOK==='required'&&!ownKey) return json(res,401,{error:'byok_required'});
         // Open trial (the hosted demo, a few days): searches on the server's keys, within a per-address and a whole-day budget.
@@ -340,6 +342,7 @@ export function gateway({phoneOrigin, publicHost, research=researchAgent, decide
       const dev0=ticket?.device;
       const oneAtATime=async fn=>{if(!dev0)return fn();const release=await experiment.lock(dev0);try{if(disconnect.signal.aborted)throw Object.assign(Error('gone'),{gone:true});return await fn()}finally{release()}};   // left while queued: never ran, given back
       const settle=counted=>{if(ticket){ticket.settle(counted);ticket=null}};
+      const settleNever=()=>{if(ticket){ticket.settle(false,{neverRan:true});ticket=null}};   // refused or left while waiting: never ran, always given back
       if(route==='/agent/segment') {
         if(!imageValid(input?.imageDataUrl||input?.image))return json(res,400,{error:'invalid_image'});
         if(!agentOrigin)return json(res,200,boxSegment(input));   // no segmenter here (Cloud Run): a plain box around the tap / the drawn stroke
@@ -381,7 +384,7 @@ export function gateway({phoneOrigin, publicHost, research=researchAgent, decide
           res.writeHead(200, {'content-type':'application/x-ndjson','cache-control':'no-store','x-content-type-options':'nosniff','x-accel-buffering':'no'});
           const emit = event => { if (!res.writableEnded && !res.destroyed) res.write(JSON.stringify(event)+'\n'); };
           emit({phase:'scanning'});
-          try { const result=await runDecide(input,disconnect.signal,emit); emit({result}); } catch(e) { emit({error:byokCodeOf(e)||'decide_failed'}); } finally { if(!res.destroyed)res.end(); }
+          try { const result=await runDecide(input,disconnect.signal,emit); emit({result}); } catch(e) { emit({error:byokCodeOf(e)||(e?.status===429?'busy':'decide_failed')}); } finally { if(!res.destroyed)res.end(); }
           return;
         }
         return json(res,200,await runDecide(input,disconnect.signal));
@@ -391,9 +394,9 @@ export function gateway({phoneOrigin, publicHost, research=researchAgent, decide
         const activity=[],live={};   // a phone polls and sees only the newest event, so every event carries everything known so far
         const tk=ticket;ticket=null;   // the job settles its own scan when it ends
         const id=jobs.start(owner,progress=>oneAtATime(()=>run(input,undefined,e=>{
-          if(e?.candidate)live.candidate=e.candidate; if(e?.step)activity.push(e.step); if(e?.phase==='preliminary')live.preliminary={price:e.price,count:e.count,currency:e.currency||'KRW'}; if(e?.phase==='reused'&&e.result)live.reused=e.result;
-          if(e?.candidate||e?.step||e?.phase==='preliminary'||e?.phase==='reused')progress({...live,activity:activity.slice(-8)});
-        })).then(r=>{tk?.settle(researchCounts(r));return r},e=>{tk?.settle(false);throw e})); if(!id){tk?.settle(false);return json(res,429,{error:'job_capacity'})}
+          if(e?.candidate)live.candidate=e.candidate; if(e?.step)activity.push(e.step); if(e?.phase==='preliminary')live.preliminary={price:e.price,count:e.count,currency:e.currency||'KRW'}; if(e?.phase==='reused'&&e.result)live.reused=e.result; if(e?.phase==='tags')live.tags=e;
+          if(e?.candidate||e?.step||e?.phase==='preliminary'||e?.phase==='reused'||e?.phase==='tags')progress({...live,activity:activity.slice(-8)});
+        })).then(r=>{tk?.settle(researchCounts(r));return r},e=>{tk?.settle(false,{neverRan:e?.status===429||Boolean(e?.gone)});throw e})); if(!id){tk?.settle(false);return json(res,429,{error:'job_capacity'})}
         return json(res,202,{jobId:id,events:'/api/jobs/'+id+'/events',status:'/api/jobs/'+id});
       }
       const streamed = req.headers.accept?.includes('application/x-ndjson');
@@ -401,12 +404,12 @@ export function gateway({phoneOrigin, publicHost, research=researchAgent, decide
         res.writeHead(200, {'content-type':'application/x-ndjson','cache-control':'no-store','x-content-type-options':'nosniff','x-accel-buffering':'no'});
         const emit = event => { if (!res.writableEnded && !res.destroyed) res.write(JSON.stringify(event)+'\n'); };
         emit({phase:'identifying'});
-        try { const result=await oneAtATime(()=>run(input,disconnect.signal,emit)); settle(researchCounts(result)); emit({result}); } catch(e) { settle(disconnect.signal.aborted&&!e?.gone); emit({error:byokCodeOf(e)||'research_failed'}); } finally { if(!res.destroyed)res.end(); }
+        try { const result=await oneAtATime(()=>run(input,disconnect.signal,emit)); settle(researchCounts(result)); emit({result}); } catch(e) { if(e?.status===429||e?.gone)settleNever();else settle(disconnect.signal.aborted); emit({error:byokCodeOf(e)||(e?.status===429?'busy':'research_failed')}); } finally { if(!res.destroyed)res.end(); }
         return;
       }
       const result=await oneAtATime(()=>run(input,disconnect.signal));settle(researchCounts(result));
       return json(res,200,result);
-    } catch(e){if(ticket){ticket.settle(disconnect.signal.aborted&&!e?.gone);ticket=null}if(byokCodeOf(e))return json(res,401,{error:byokCodeOf(e)});return json(res,e?.status||502,{error:({400:'malformed_json',413:'payload_too_large',415:'json_required',503:'agent_unavailable',429:'busy'})[e?.status]||'upstream_unavailable'});}
+    } catch(e){if(ticket){if(e?.status===429||e?.gone)ticket.settle(false,{neverRan:true});else ticket.settle(disconnect.signal.aborted);ticket=null}if(byokCodeOf(e))return json(res,401,{error:byokCodeOf(e)});return json(res,e?.status||502,{error:({400:'malformed_json',413:'payload_too_large',415:'json_required',503:'agent_unavailable',429:'busy'})[e?.status]||'upstream_unavailable'});}
     finally{if(ticket){ticket.settle(false);ticket=null}extraDone?.()}   // reserved but never run (bad input, the device's queue full): given back
   });
   return {host:api(false),phone:api(true),public:api(false,true)};
@@ -417,11 +420,11 @@ const APP_ONLY_HTML=`<!doctype html><html lang="ko"><head><meta charset="utf-8">
 <body><main><h1>HowMuch</h1><p>HowMuch는 이제 iPhone · Android 앱에서만 쓸 수 있어요.</p><p>HowMuch now works only in the iPhone and Android apps.</p></main></body></html>`;
 export async function serveDist(req,res,path){
   if(path==='/preview'||path.startsWith('/preview/')){
-   const p=path.replace(/^\/preview/,'')||'/',asset=p==='/'?'index.html':/^\/(assets\/[\w.-]+\.(js|css|svg|png|webp|woff2)|manifest\.webmanifest|icon\.svg)$/.test(p)?p.slice(1):null;
+   const p=path.replace(/^\/preview/,'')||'/',asset=p==='/'?'index.html':/^\/(assets\/[\w.-]+\.(js|css|svg|png|webp|woff2)|manifest\.webmanifest|apple-touch-icon\.png|favicon\.png|icon-[\w-]+\.png)$/.test(p)?p.slice(1):null;
    if(!asset||req.method!=='GET')return json(res,404,{error:'not_found'});
    try{const bytes=await readFile(resolve('dist-preview',asset));res.writeHead(200,{'content-type':({html:'text/html',webmanifest:'application/manifest+json',js:'text/javascript',css:'text/css',svg:'image/svg+xml',png:'image/png',webp:'image/webp',woff2:'font/woff2'})[asset.split('.').pop()]||'application/octet-stream','cache-control':asset==='index.html'?'no-cache':'public, max-age=31536000, immutable'});return res.end(bytes)}catch{return json(res,404,{error:'no_preview'})}
   }
-  const asset=path==='/'?'index.html':path==='/manifest.webmanifest'?'manifest.webmanifest':path==='/icon.svg'?'icon.svg':path==='/apple-touch-icon.png'?'apple-touch-icon.png':/^\/assets\/[\w.-]+\.(js|css|svg|png|webp|woff2)$/.test(path)?path.slice(1):null;
+  const asset=path==='/'?'index.html':path==='/manifest.webmanifest'?'manifest.webmanifest':/^\/(apple-touch-icon|favicon|icon-[\w-]+)\.png$/.test(path)?path.slice(1):/^\/assets\/[\w.-]+\.(js|css|svg|png|webp|woff2)$/.test(path)?path.slice(1):null;
   if(!asset || req.method!=='GET')return json(res,404,{error:'not_found'});
   try { const bytes=await readFile(resolve('dist',asset)); res.writeHead(200,{'content-type':({html:'text/html',webmanifest:'application/manifest+json',js:'text/javascript',css:'text/css',svg:'image/svg+xml',png:'image/png',webp:'image/webp',woff2:'font/woff2'})[asset.split('.').at(-1)],...pageHeaders()});res.end(bytes); }catch{return json(res,404,{error:'build_required'});}
 }
@@ -447,8 +450,22 @@ export function trialBudget(env = process.env, now = () => Date.now()) {
 }
 /** The public demo's handler (behind the Cloudflare tunnel). The app-only gate keeps browsers off the API — but not off the Lens
  *  photo (Google's fetcher is no app) or the legal pages. */
+// The store apps (iOS / Android shells) add "HowMuchApp" to their user agent: their testers and app review may start before the public
+// launch time. Easy to imitate, so it only lifts the start time; every other limit (device, address, day, dollars) still applies.
+export const fromStoreApp = req => /\bHowMuchApp\b/.test(String(req.headers['user-agent'] || ''));
+// Security headers on the public site (Cloud Run / the hosted demo). The camera, microphone and location stay usable by the page itself.
+export const SECURITY_HEADERS = [
+  ['strict-transport-security', 'max-age=31536000; includeSubDomains'],
+  ['x-frame-options', 'DENY'],
+  ['content-security-policy', "frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'"],
+  ['referrer-policy', 'strict-origin-when-cross-origin'],
+  ['permissions-policy', 'camera=(self), microphone=(self), geolocation=(self), payment=(), usb=(), interest-cohort=()'],
+  ['cross-origin-opener-policy', 'same-origin'],
+  ['x-content-type-options', 'nosniff'],
+];
 export function publicHandler({api,publicHost,lensImageHost=noLensImageHost,appOnly=true,fromApp=()=>false}){
   return (req,res)=>{const path=req.url.split('?')[0];
+   for(const [k,v] of SECURITY_HEADERS)res.setHeader(k,v);   // every public answer: HTTPS only, never framed, no referrer leaks, device features only for this page
    if(lensImageHost.serve(req,res,path))return;   // the photo for Google Lens (optional, LENS_PUBLIC_BASE); also under /preview
    if(serveLegal(req,res))return;   // /privacy, /terms: for everyone (store listings link to them)
    if(appOnly&&!fromApp(req)){

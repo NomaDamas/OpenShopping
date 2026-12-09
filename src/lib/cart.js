@@ -110,6 +110,15 @@ export function togetherHint(state) {
   return best;
 }
 
+// ── Funnel events (PostHog, docs/ANALYTICS.md): shops and money only — never the product's page, the shopper or a key ────
+const totalProps = totals => { const cur = Object.keys(totals || {}); return cur.length === 1 ? { total: totals[cur[0]], currency: cur[0] } : { totals: { ...totals } }; };
+/** cart_add: the shop the line will be bought from (the picked seller's host) and its unit price. */
+export const cartAddEvent = (line, source) => { const s = pickedSeller(line); return { source, shop: shopOf(s), price: s.price, currency: line.currency, has_option: Boolean(line.option) }; };
+/** checkout_start ("구매하러 가기"): pieces, lines, how many shops and which, the grand total. */
+export const checkoutStartEvent = view => ({ items: view.count, lines: view.lines, shops: view.shops.length, shop_list: [...new Set(view.shops.map(g => g.shop))], ...totalProps(view.totals), shipping_unknown: view.shippingUnknown });
+/** checkout_shop_open / purchase_marked: one shop group of the checkout and that shop's total (items + its shipping). */
+export const shopEvent = g => ({ shop: g.shop, total: g.subtotal, currency: g.currency, lines: g.lines.length, items: g.lines.reduce((s, v) => s + v.line.qty, 0), shipping_known: g.shippingKnown });
+
 // ── Changes ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 const clampQty = n => Math.max(1, Math.min(MAX_QTY, Math.round(Number(n)) || 1));
 const sameLine = (a, b) => !a.bought && !b.bought && a.currency === b.currency && (a.key && b.key ? a.key === b.key : a.name === b.name) && (a.option ? sameOption(a.option, b.option) : !b.option);

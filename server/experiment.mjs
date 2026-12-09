@@ -11,6 +11,9 @@
 //   HOWMUCH_AUTH_SECRET              signs the device cookie (>= 16 characters; without it the experiment stays closed)
 //   TURNSTILE_SITE_KEY / TURNSTILE_SECRET   optional Cloudflare Turnstile, checked once per device before its first scan
 // Per device: 2 scans a Korea day and 4 in all (owner, 2026-12-09: the budget must reach 100+ people); per IPv4 address or IPv6 /64: 6 a day (cookie clearing does not reset that).
+//   HOWMUCH_EXPERIMENT_ASKS_PER_DAY / _ASKS_PER_NETWORK   chat questions per device / address a day (60 / 150)
+//   HOWMUCH_EXPERIMENT_READS_PER_DAY / _READS_PER_NETWORK picture reads (label, shelf) per device / address a day (120 / 300)
+//   HOWMUCH_EXPERIMENT_PARALLEL / _QUEUE                   scans running at once per device / waiting (4 / 8)
 // Instant kill without a restart: create the file <data dir>/experiment.off.
 // State (counters, which devices passed Turnstile) is a small JSON file in the data dir (0600), so a restart keeps the counts.
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -21,7 +24,7 @@ import { createSpendMeter } from './spend-meter.mjs';
 
 export const SCAN_ROUTES = new Set(['/api/research', '/api/jobs', '/api/sellers']);
 export const EXTRA_ROUTES = new Set(['/api/decide', '/api/observe']);
-export const LIMIT_KINDS = ['device_day', 'device_total', 'daily', 'total', 'ended'];
+export const LIMIT_KINDS = ['device_day', 'device_total', 'daily', 'total', 'ended', 'soon'];
 export const DEVICE_COOKIE = '__Host-howmuch_exp';
 const KST = 9 * 3600e3, DAY = 86400e3;
 
@@ -60,19 +63,23 @@ export function experimentConfig(env = process.env) {
   return {
     mode: raw === 'on' ? 'on' : raw === 'off' ? 'off' : '',
     start: Date.parse(env.HOWMUCH_EXPERIMENT_START || ''), end: Date.parse(env.HOWMUCH_EXPERIMENT_END || ''),
-    perDay: 2, perTotal: 4, perNetwork: 6,
+    perDay: num(env.HOWMUCH_EXPERIMENT_PER_DAY, 2), perTotal: num(env.HOWMUCH_EXPERIMENT_PER_TOTAL, 4), perNetwork: num(env.HOWMUCH_EXPERIMENT_PER_NETWORK, 6),
     daily: num(env.HOWMUCH_EXPERIMENT_DAILY_SCANS, 40), total: num(env.HOWMUCH_EXPERIMENT_TOTAL_SCANS, 260), dailyUsd: num(env.HOWMUCH_EXPERIMENT_DAILY_USD, 2),
     scanUsd: num(env.HOWMUCH_EXPERIMENT_SCAN_USD, 0.07),     // per scan, when no spend file is readable, and for scans still running
     refundsPerDay: 3,                                       // failed searches given back per device and day (more failures count)
-    extrasPerDay: 20,                                       // questions / label reads per device and day (they do not use a scan)
-    extrasPerNetwork: 40,                                   // … and per address (cookie-less clients get a new device each time)
+    // Questions (chat, compare) and picture reads (label / shelf, sent every few seconds while the camera runs) have separate
+    // allowances, so the camera's reads can never use up the shopper's questions (owner, 2026-12-09: chat failed after a few minutes).
+    asksPerDay: num(env.HOWMUCH_EXPERIMENT_ASKS_PER_DAY, 60), asksPerNetwork: num(env.HOWMUCH_EXPERIMENT_ASKS_PER_NETWORK, 150),
+    readsPerDay: num(env.HOWMUCH_EXPERIMENT_READS_PER_DAY, 120), readsPerNetwork: num(env.HOWMUCH_EXPERIMENT_READS_PER_NETWORK, 300),
+    parallel: Math.max(1, num(env.HOWMUCH_EXPERIMENT_PARALLEL, 4)),   // scans running at once per device (the app runs up to 4)
+    queue: num(env.HOWMUCH_EXPERIMENT_QUEUE, 8),                      // … and waiting behind them
     extraUsd: num(env.HOWMUCH_EXPERIMENT_EXTRA_USD, 0.01),  // per question / read, while it runs and when no spend file is readable
     secret: String(env.HOWMUCH_AUTH_SECRET || ''),
     turnstileSite: String(env.TURNSTILE_SITE_KEY || ''), turnstileSecret: String(env.TURNSTILE_SECRET || ''),
   };
 }
 
-const emptyDay = () => ({ scans: 0, refunds: 0, extras: 0, dev: {}, net: {}, ref: {}, ext: {}, netx: {} });
+const emptyDay = () => ({ scans: 0, refunds: 0, extras: 0, dev: {}, net: {}, ref: {}, ext: {}, netx: {}, rd: {}, netr: {} });
 
 /**
  * The gate. dir: the data dir (state file, kill file); spend: { active(), today() } (server/spend-meter.mjs);
@@ -102,11 +109,12 @@ export function createExperiment({ env = process.env, now = Date.now, dir = reso
   // per scan and per question taken today (running ones included)
   function spentToday(c = cfg()) { const d = today(); return meter.active() ? meter.today() + inflight * c.scanUsd + inflightExtras * c.extraUsd : d.scans * c.scanUsd + d.extras * c.extraUsd; }
   /** Closed for everyone: why (kind) and until when, or null. */
-  function globalLimit(c = cfg()) {
+  /** early: a request from the store apps (TestFlight / Play testers, app review) may use the beta before its start time. */
+  function globalLimit(c = cfg(), early = false) {
     const t = now();
     if (c.mode !== 'on' || isKilled() || c.secret.length < 16) return { kind: 'ended', resetAt: null };
     if (Number.isFinite(c.end) && t >= c.end) return { kind: 'ended', resetAt: null };
-    if (Number.isFinite(c.start) && t < c.start) return { kind: 'daily', resetAt: new Date(c.start).toISOString() };
+    if (!early && Number.isFinite(c.start) && t < c.start) return { kind: 'soon', resetAt: new Date(c.start).toISOString() };   // before the launch: "opens at …"
     if (state.total >= c.total) return { kind: 'total', resetAt: null };
     const d = today();
     if (d.scans >= c.daily || spentToday(c) + c.scanUsd > c.dailyUsd) return { kind: 'daily', resetAt: nextKstMidnight(t) };   // one more scan would pass the day's dollars
@@ -132,15 +140,15 @@ export function createExperiment({ env = process.env, now = Date.now, dir = reso
     },
     networkKey,
     /** What the app shows: remaining free scans, the limit that applies now, Turnstile site key when this device must pass it. */
-    status(device, netKey) {
+    status(device, netKey, { early = false } = {}) {
       const c = cfg(); if (!c.mode) return { on: false };
-      const lim = globalLimit(c) || (device ? deviceLimit(device, netKey, c) : null);
-      return { on: true, open: !globalLimit(c), perDay: c.perDay, perTotal: c.perTotal, left: device ? left(device, netKey) : { today: 0, total: 0 }, limit: lim,
+      const lim = globalLimit(c, early) || (device ? deviceLimit(device, netKey, c) : null);
+      return { on: true, open: !globalLimit(c, early), perDay: c.perDay, perTotal: c.perTotal, left: device ? left(device, netKey) : { today: 0, total: 0 }, limit: lim,
         endsAt: Number.isFinite(c.end) ? new Date(c.end).toISOString() : null, verify: turnstileOn(c) && device && !state.devices[device]?.v ? c.turnstileSite : null };
     },
     /** Reserve one scan before any paid work. -> { ok: true, ticket } | { ok: false, kind, resetAt } | { ok: false, verify: true } */
-    take(device, netKey) {
-      const c = cfg(), lim = globalLimit(c) || deviceLimit(device, netKey, c);
+    take(device, netKey, { early = false } = {}) {
+      const c = cfg(), lim = globalLimit(c, early) || deviceLimit(device, netKey, c);
       if (lim) return { ok: false, ...lim };
       if (turnstileOn(c) && !state.devices[device]?.v) return { ok: false, verify: true };
       const d = today(), dev = state.devices[device] ||= { n: 0, v: 0, first: kstDay(now()) };
@@ -149,11 +157,13 @@ export function createExperiment({ env = process.env, now = Date.now, dir = reso
       let settled = false; const day0 = kstDay(now());
       return { ok: true, ticket: { device, netKey, day: day0,
         /** counted: false gives the scan back (a failed search, a cache hit), up to refundsPerDay per device and day. */
-        settle(counted) {
+        /** neverRan: refused while busy or left while waiting — nothing was spent, so it is always given back (not a refund). */
+        settle(counted, { neverRan = false } = {}) {
           if (settled) return false; settled = true; inflight = Math.max(0, inflight - 1);
           if (counted) return false;
-          const day = state.days[day0]; if (!day || (day.ref[device] || 0) >= c.refundsPerDay) return false;
-          day.ref[device] = (day.ref[device] || 0) + 1; day.refunds++; day.scans = Math.max(0, day.scans - 1);
+          const day = state.days[day0]; if (!day || (!neverRan && (day.ref[device] || 0) >= c.refundsPerDay)) return false;
+          if (!neverRan) { day.ref[device] = (day.ref[device] || 0) + 1; day.refunds++; }
+          day.scans = Math.max(0, day.scans - 1);
           day.dev[device] = Math.max(0, (day.dev[device] || 0) - 1); day.net[netKey] = Math.max(0, (day.net[netKey] || 0) - 1);
           const dv = state.devices[device]; if (dv) dv.n = Math.max(0, dv.n - 1); state.total = Math.max(0, state.total - 1);
           save(); return true;
@@ -161,21 +171,22 @@ export function createExperiment({ env = process.env, now = Date.now, dir = reso
     },
     /** A question or a label read (no scan used): the global limits (its cost reserved while it runs), Turnstile, and daily
      *  allowances per device and per address. -> { ok: true, done() } | { ok: false, kind, resetAt } | { ok: false, verify: true } */
-    extra(device, netKey) {
-      const c = cfg(), lim = globalLimit(c); if (lim) return { ok: false, ...lim };
+    extra(device, netKey, { early = false, read = false } = {}) {
+      const c = cfg(), lim = globalLimit(c, early); if (lim) return { ok: false, ...lim };
       if (spentToday(c) + c.extraUsd > c.dailyUsd) return { ok: false, kind: 'daily', resetAt: nextKstMidnight(now()) };
       if (turnstileOn(c) && !state.devices[device]?.v) return { ok: false, verify: true };
-      const d = today(); d.netx ||= {};
-      if ((d.ext[device] || 0) >= c.extrasPerDay || (d.netx[netKey] || 0) >= c.extrasPerNetwork) return { ok: false, kind: 'device_day', resetAt: nextKstMidnight(now()) };
-      d.ext[device] = (d.ext[device] || 0) + 1; d.netx[netKey] = (d.netx[netKey] || 0) + 1; d.extras++; inflightExtras++; save();
+      const d = today(), byDev = read ? (d.rd ||= {}) : d.ext, byNet = read ? (d.netr ||= {}) : (d.netx ||= {});
+      const perDev = read ? c.readsPerDay : c.asksPerDay, perNet = read ? c.readsPerNetwork : c.asksPerNetwork;
+      if ((byDev[device] || 0) >= perDev || (byNet[netKey] || 0) >= perNet) return { ok: false, kind: 'device_day', resetAt: nextKstMidnight(now()) };
+      byDev[device] = (byDev[device] || 0) + 1; byNet[netKey] = (byNet[netKey] || 0) + 1; d.extras++; inflightExtras++; save();
       let open = true; return { ok: true, done() { if (open) { open = false; inflightExtras = Math.max(0, inflightExtras - 1); } } };
     },
-    /** One scan at a time per device: resolves with release() when it is this request's turn; at most two wait. */
+    /** Up to `parallel` scans at once per device: resolves with release() when it is this request's turn; at most `queue` wait. */
     lock(device) {
-      const l = locks.get(device) || { busy: false, q: [] }; locks.set(device, l);
-      const release = () => { const next = l.q.shift(); if (next) next(release); else { l.busy = false; locks.delete(device); } };
-      if (!l.busy) { l.busy = true; return Promise.resolve(once(release)); }
-      if (l.q.length >= 2) return Promise.reject(Object.assign(Error('experiment_busy'), { status: 429 }));
+      const c = cfg(), l = locks.get(device) || { running: 0, q: [] }; locks.set(device, l);
+      const release = () => { const next = l.q.shift(); if (next) next(release); else if (--l.running <= 0) locks.delete(device); };
+      if (l.running < c.parallel) { l.running++; return Promise.resolve(once(release)); }
+      if (l.q.length >= c.queue) return Promise.reject(Object.assign(Error('experiment_busy'), { status: 429 }));
       return new Promise(r => l.q.push(rel => r(once(rel))));
     },
     /** Cloudflare Turnstile (invisible): the token the page got, checked once per device with Cloudflare's siteverify. */

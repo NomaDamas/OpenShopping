@@ -314,3 +314,17 @@ test('criteria (#94): a shelf pick with criteria is ranked in core code (no mode
   assert.equal(cmp.compare.winnerIndex, 1); assert.match(cmp.compare.verdict, /조건에 가장 잘 맞아요/); assert.equal(cmp.compare.criteriaDecided, true);
   assert.ok(cmp.compare.rows.some(r => r.crit && r.label === '무설탕'));
 });
+
+test('shelf timing (shelf_* telemetry): the first priced tag and all tags, streamed (server) and as one answer (the in-app engine)', async () => {
+  const { createObserveEngine } = await import('./index.mjs');
+  const lines = ['aisle|라면|no|mart', '진라면 매운맛|오뚜기|3980|120g 5입||||0.1,0.3,0.2,0.3|food|라면', '신라면|농심|4150|120g 5입||||0.4,0.3,0.2,0.3|food|라면'];
+  const enc = new TextEncoder();
+  const streamed = async (url, init) => { assert.equal(JSON.parse(init.body).stream, true);
+    return new Response(new ReadableStream({ async start(c) { for (const l of lines) { c.enqueue(enc.encode(`data: ${JSON.stringify({ type: 'response.output_text.delta', delta: l + '\n' })}\n\n`)); await new Promise(r => setTimeout(r, 80)); } c.enqueue(enc.encode('data: {"type":"response.completed"}\n\n')); c.close(); } }), { headers: { 'content-type': 'text/event-stream' } }); };
+  const s = await createObserveEngine({ core, env: { VLM_BASE_URL: 'https://stub.local', VLM_API_KEY: 'k', VLM_MODEL: 'grok-4-fast-non-reasoning' }, fetchImpl: streamed })({ frameDataUrl: 'data:image/jpeg;base64,AAAA', mode: 'shelf', locale: 'ko' });
+  assert.equal(s.items.length, 2); assert.equal(s.timing.streamed, true);
+  assert.ok(s.timing.first_tag_ms >= 70 && s.timing.first_tag_ms < s.timing.all_tags_ms, 'the first tag before all of them: ' + JSON.stringify(s.timing));
+  const plain = async (url, init) => { const b = JSON.parse(init.body); assert.equal(b.stream, undefined, 'one plain answer'); assert.equal('reasoning' in b, false); return new Response(JSON.stringify({ status: 'completed', output: [{ type: 'message', content: [{ text: lines.join('\n') + '\n' }] }] }), { headers: { 'content-type': 'application/json' } }); };
+  const p = await createObserveEngine({ core, env: { VLM_BASE_URL: 'https://stub.local', VLM_API_KEY: 'k', VLM_MODEL: 'grok-4-fast-non-reasoning', HOWMUCH_AGENT_STREAM: '0' }, fetchImpl: plain })({ frameDataUrl: 'data:image/jpeg;base64,AAAA', mode: 'shelf', locale: 'ko' });
+  assert.equal(p.items.length, 2); assert.equal(p.timing.streamed, false); assert.ok(Number.isFinite(p.timing.first_tag_ms) && p.timing.first_tag_ms <= p.timing.all_tags_ms);
+});

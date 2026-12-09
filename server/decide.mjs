@@ -158,8 +158,11 @@ export function sanitizeShelf(raw, uo = {}) {
     return { name: str(x.name, 100), brand: str(x.brand, 40), ...cat, storePrice, storePriceText: price(storePrice, currency) || str(x.storePriceText, 30), sizeText,
       unitPrice: calc?.amount ?? null, unitLabel: calc?.label || str(x.tagUnitText, 40), promo: str(x.promo, 40), barcode: /^\d{8,14}$/.test(String(x.barcode || '')) ? String(x.barcode) : '', box: normalizeBox(x.box) };
   });
-  return { aisle, ...storeTypeOf(raw), items, people: Boolean(raw?.people), observedAt: new Date().toISOString() };
+  return { aisle, ...storeTypeOf(raw), items, people: Boolean(raw?.people), ...timingOf(raw?.timing), observedAt: new Date().toISOString() };
 }
+/** The engine's shelf timing (shelf_* telemetry): ms to the first priced tag and to all of them, whether the answer streamed. */
+const timingOf = t => { if (!t || typeof t !== 'object') return {}; const ms = v => Number.isFinite(v) && v >= 0 ? Math.round(Math.min(v, 120000)) : null;
+  return { timing: { first_tag_ms: ms(t.first_tag_ms), all_tags_ms: ms(t.all_tags_ms), streamed: t.streamed === true } }; };
 
 /** Basic public fallback observe handler. */
 /** BYOK for the core's own decide / observe: the request's key and model, else the server's, else `byok_required`. */

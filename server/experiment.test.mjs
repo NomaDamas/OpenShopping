@@ -67,7 +67,7 @@ test('global caps: daily (40 default; here 3), total (here 4), and the start / e
   now.set('2026-12-10T05:00:00Z'); assert.ok(ex.take('a4', 'a4').ok); assert.equal(ex.take('a5', 'a5').kind, 'total');
   now.set('2026-12-16T00:00:00Z'); assert.equal(ex.take('a6', 'a6').kind, 'ended');
   const early = createExperiment({ env: ENV({ HOWMUCH_EXPERIMENT_START: '2026-12-10T00:00:00Z' }), now: clock('2026-12-09T05:00:00Z'), dir: tmp(), spend: noSpend });
-  assert.deepEqual(early.take('b', 'b'), { ok: false, kind: 'daily', resetAt: '2026-12-10T00:00:00.000Z' });
+  assert.deepEqual(early.take('b', 'b'), { ok: false, kind: 'soon', resetAt: '2026-12-10T00:00:00.000Z' });
 });
 test('refunds: a failed search or a cache hit is given back (3 a device and day); a kept answer counts', () => {
   const ex = createExperiment({ env: ENV(), now: clock('2026-12-09T05:00:00Z'), dir: tmp(), spend: noSpend });
@@ -119,14 +119,26 @@ test('state survives a restart (0600 file in the data dir); stats for the operat
   assert.equal(b.take('dev', 'ip').kind, 'device_day');
   const s = b.stats(); assert.equal(s.scans, 2); assert.equal(s.devices, 1); assert.equal(s.totalScans, 2); assert.equal(s.day, '2026-12-09'); assert.ok(!JSON.stringify(s).includes('"dev"'), 'no device ids');
 });
-test('one scan at a time per device; two more may wait, a fourth is refused', async () => {
+test('up to 4 scans at once per device; 8 more may wait, the next is refused; reads never use up questions', async () => {
   const ex = createExperiment({ env: ENV(), dir: tmp(), spend: noSpend });
-  const order = [], r1 = await ex.lock('d');
-  const p2 = ex.lock('d').then(r => { order.push(2); return r; }), p3 = ex.lock('d').then(r => { order.push(3); return r; });
+  const running = await Promise.all([1, 2, 3, 4].map(() => ex.lock('d')));
+  const order = [], waiting = Array.from({ length: 8 }, (_, i) => ex.lock('d').then(r => { order.push(i); return r; }));
   await assert.rejects(ex.lock('d'), /experiment_busy/);
   const other = await ex.lock('other'); other();
-  r1(); r1(); const r2 = await p2; assert.deepEqual(order, [2]); r2(); (await p3)(); assert.deepEqual(order, [2, 3]);
+  running[0](); running[0](); const w0 = await waiting[0]; assert.deepEqual(order, [0]);
+  running.slice(1).forEach(r => r()); w0(); for (const p of waiting.slice(1)) (await p)();
   (await ex.lock('d'))();
+  const day = createExperiment({ env: ENV({ HOWMUCH_EXPERIMENT_DAILY_USD: '50' }), now: clock('2026-12-09T05:00:00Z'), dir: tmp(), spend: noSpend });
+  for (let i = 0; i < 120; i++) day.extra('cam', 'n', { read: true }).done();
+  assert.equal(day.extra('cam', 'n', { read: true }).kind, 'device_day');
+  assert.ok(day.extra('cam', 'n').ok, 'a question still goes through after the camera used all its reads');
+});
+test('a scan refused while busy (never ran) is always given back, without using the day\'s 3 refunds', () => {
+  const ex = createExperiment({ env: ENV({ HOWMUCH_EXPERIMENT_PER_DAY: '10', HOWMUCH_EXPERIMENT_PER_TOTAL: '20', HOWMUCH_EXPERIMENT_PER_NETWORK: '30' }), now: clock('2026-12-09T05:00:00Z'), dir: tmp(), spend: noSpend });
+  for (let i = 0; i < 5; i++) assert.equal(ex.take('d', 'n').ticket.settle(false, { neverRan: true }), true);
+  assert.equal(ex.status('d', 'n').left.today, 10, 'nothing used');
+  for (let i = 0; i < 3; i++) assert.equal(ex.take('d', 'n').ticket.settle(false), true);
+  assert.equal(ex.take('d', 'n').ticket.settle(false), false, 'a 4th real failure counts');
 });
 test('Turnstile: when configured, a device must pass it once before its first scan', async () => {
   const calls = [];
@@ -288,11 +300,31 @@ test('review: questions need Turnstile, have a per-address day cap and reserve t
   assert.equal(g.kind, 'daily', 'questions stop when the day\'s dollars would run out'); assert.ok(open.length >= 1 && open.length < 10, String(open.length));
   open.forEach(x => x.done()); open[0].done();
   const many = createExperiment({ env: ENV(), now: clock('2026-12-09T05:00:00Z'), dir: tmp(), spend: noSpend });
-  for (let i = 0; i < 40; i++) many.extra('fresh-' + i, 'net-x').done();
-  assert.equal(many.extra('fresh-x', 'net-x').kind, 'device_day', 'cookie-less clients: 40 a day per address');
+  for (let i = 0; i < 150; i++) many.extra('fresh-' + i, 'net-x').done();
+  assert.equal(many.extra('fresh-x', 'net-x').kind, 'device_day', 'cookie-less clients: 150 questions a day per address');
   const ts = createExperiment({ env: ENV({ TURNSTILE_SITE_KEY: 's', TURNSTILE_SECRET: 't' }), dir: tmp(), spend: noSpend });
   assert.deepEqual(ts.extra('d', 'n'), { ok: false, verify: true });
   const net = createExperiment({ env: ENV(), now: clock('2026-12-09T05:00:00Z'), dir: tmp(), spend: noSpend });
   for (let i = 0; i < 6; i++) net.take('w' + i, 'cafe').ticket.settle(true);
   assert.deepEqual(net.status('new-visitor', 'cafe').left, { today: 0, total: 4 }, 'the café Wi-Fi used its 6');
+});
+
+test('store apps may start before the launch time; every other limit still applies', async () => {
+  const { createExperiment } = await import('./experiment.mjs');
+  let t = Date.parse('2026-12-09T12:00:00Z');
+  const env = { HOWMUCH_EXPERIMENT: 'on', HOWMUCH_EXPERIMENT_START: '2026-12-09T21:30:00Z', HOWMUCH_EXPERIMENT_END: '2026-12-16T21:30:00Z', HOWMUCH_AUTH_SECRET: 'x'.repeat(32) };
+  const ex = createExperiment({ env, now: () => t, persist: false });
+  assert.equal(ex.take('web1', 'n1').kind, 'soon');
+  const a = ex.take('app1', 'n2', { early: true }); assert.equal(a.ok, true);
+  assert.equal(ex.take('app1', 'n2', { early: true }).ok, true);
+  assert.equal(ex.take('app1', 'n2', { early: true }).kind, 'device_day', 'the daily per-device limit still holds');
+});
+
+test('per-device and per-address limits come from env', async () => {
+  const { createExperiment } = await import('./experiment.mjs');
+  const t = Date.parse('2026-12-11T03:00:00Z');
+  const ex = createExperiment({ env: { HOWMUCH_EXPERIMENT: 'on', HOWMUCH_AUTH_SECRET: 'x'.repeat(32), HOWMUCH_EXPERIMENT_PER_DAY: '5', HOWMUCH_EXPERIMENT_PER_TOTAL: '20', HOWMUCH_EXPERIMENT_PER_NETWORK: '15' }, now: () => t, persist: false });
+  for (let i = 0; i < 5; i++) assert.equal(ex.take('d', 'n').ok, true);
+  assert.equal(ex.take('d', 'n').kind, 'device_day');
+  assert.equal(ex.status('d2', 'n2').perTotal, 20);
 });

@@ -33,7 +33,10 @@ async function open({ rules = null, labelRead, shelf = null, model = 'Peanut Cru
   await ctx.route('**/api/memory/sync', r => r.fulfill({ json: {} }));
   const sel = { x: .25, y: .33, width: .2, height: .2, kind: 'product', polygon: [{ x: .25, y: .33 }, { x: .45, y: .33 }, { x: .45, y: .53 }, { x: .25, y: .53 }] };
   await ctx.route('**/agent/segment', r => r.fulfill({ json: { selections: [sel], selection: sel, model: 'stub' } }));
-  await ctx.route('**/api/research', r => r.fulfill({ json: research(model, 10000) }));
+  // The store price of a + scan comes from the shelf tag matched by its text (src/lib/price-tag.js): here the engine read it in
+  // the frame (web path), the label read's own price is no longer used for it.
+  const tag = labelRead?.storePrice ? { source: 'server', count: 1, ms: 900, matched: 0, list: [{ text: `${model} 120g ${labelRead.storePrice.toLocaleString('en-US')}원`, price: labelRead.storePrice, box: { x: .25, y: .56, width: .2, height: .06 } }] } : null;
+  await ctx.route('**/api/research', r => r.fulfill({ json: { ...research(model, 10000), ...(tag ? { tags: tag } : {}) } }));
   await ctx.route('**/api/sellers', r => r.fulfill({ headers: { 'content-type': 'application/x-ndjson' }, body: JSON.stringify({ offers: [] }) + '\n' + JSON.stringify({ done: true }) + '\n' }));
   const observe = [];
   await ctx.route('**/api/observe', r => { const b = r.request().postDataJSON(); observe.push(b.mode);
