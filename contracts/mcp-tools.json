@@ -1,0 +1,22 @@
+{
+  "transport": "stdio",
+  "command": "node",
+  "args": [
+    "server/mcp.mjs"
+  ],
+  "tools": [
+    {
+      "name": "research_object",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "imageDataUrl",
+          "cutoutDataUrl",
+          "selection",
+          "locale"
+        ]
+      },
+      "endpoint": "POST /api/research"
+    }
+  ]
+}

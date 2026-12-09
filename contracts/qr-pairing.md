@@ -1,0 +1,3 @@
+# Local QR pairing
+
+Only the loopback API may issue an invite: POST /v1/pairing/sessions with JSON {}. It returns sessionId, expiresAt and an HTTPS URL with a one-time fragment. Scan that URL and confirm the displayed origin on the phone. The client removes the fragment before exchanging {sessionId,token} at POST /v1/pairing/exchange on the TLS listener. The phone receives a Secure, HttpOnly, same-site session cookie, not a provider key. The token cannot be replayed; invite lifetime is five minutes, client lifetime ten minutes from exchange. DELETE /v1/pairing/sessions/{id} revokes that session (desktop or session owner). Job streams and status belong to the creating client. Restarting the API clears pairing and job state.

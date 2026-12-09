@@ -1,0 +1,44 @@
+{
+  "name": "howmuch",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "vite build",
+    "build:app": "node scripts/build-app.mjs",
+    "preview": "vite preview --host 127.0.0.1",
+    "test": "node --experimental-strip-types --test",
+    "api": "node server/analyze.mjs",
+    "agent": "node server/agent-runtime.mjs",
+    "demo:agent": "node server/agent-runtime.mjs",
+    "demo:api": "RESEARCH_AGENT_ENDPOINT=http://127.0.0.1:8791/agent/research PORT=8787 node server/analyze.mjs",
+    "demo": "node scripts/demo.mjs",
+    "demo:phone": "node scripts/demo.mjs --phone",
+    "star": "node scripts/star-repo.mjs",
+    "mcp": "node server/mcp.mjs",
+    "smoke:pairing": "node scripts/pairing-browser.mjs",
+    "smoke:world-anchor": "node scripts/world-anchor-browser.mjs",
+    "postinstall": "node scripts/postinstall-star.mjs",
+    "eval:prices": "node scripts/eval-prices.mjs eval/cases.json",
+    "predemo": "node scripts/star-prompt.mjs",
+    "predemo:phone": "node scripts/star-prompt.mjs",
+    "predev": "node scripts/star-prompt.mjs",
+    "quick-star": "node scripts/star-repo.mjs",
+    "smoke:local-engine": "node scripts/local-engine-browser.mjs"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "latest",
+    "lucide-react": "latest",
+    "react": "latest",
+    "react-dom": "latest",
+    "vite": "latest",
+    "playwright": "^1.65.1"
+  },
+  "dependencies": {
+    "qrcode": "^1.5.4"
+  },
+  "engines": {
+    "node": ">=22.13"
+  }
+}

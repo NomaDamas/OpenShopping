@@ -1,0 +1,28 @@
+node_modules
+dist/
+.env
+.env.*
+!.env.example
+.DS_Store
+
+# Local model weights, isolated environment, and demo certificates
+.howmuch/
+__pycache__/
+.howmuch-star-asked
+eval/images/
+.howmuch-star
+dist-preview/
+.claude/worktrees/
+
+# Native iOS app build output
+native/ios-app/.build/
+native/ios-app/HowMuchCore/.build/
+native/ios-app/HowMuchCore/.swiftpm/
+native/ios-app/**/xcuserdata/
+
+# The web app built into the phone apps (npm run build:app)
+native/ios/Shell/web/
+native/android/app/src/main/assets/web/
+
+# Cloud Run image staging (scripts/gcp-deploy.sh)
+.build/

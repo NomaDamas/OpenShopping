@@ -1,0 +1,14 @@
+{
+  "name": "HowMuch",
+  "short_name": "HowMuch",
+  "description": "Visual Intelligence camera price & in-store decision assistant",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#080f13",
+  "theme_color": "#080f13",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" },
+    { "src": "/apple-touch-icon.png", "sizes": "180x180", "type": "image/png", "purpose": "any" }
+  ]
+}
